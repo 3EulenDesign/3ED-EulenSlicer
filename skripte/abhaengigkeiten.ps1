@@ -8,8 +8,8 @@
   Zwischenspeicher (über orca/deps): Eine neue OrcaSlicer-Version baut sie einmal neu.
   Behalten werden die zwei zuletzt benutzten Stände, ältere löscht -Ablegen.
 
-    -Holen   -Hash <hex> -Ziel <Ordner>    kopiert sie nach <Ordner> (build_release_vs.bat sucht
-                                           sie unter orca/deps/build/OrcaSlicer_dep)
+    -Holen   -Hash <hex> -Ziel <Ordner>    kopiert sie nach <Ordner> (build_win.bat, bis OrcaSlicer 2.4
+                                           build_release_vs.bat, sucht sie unter orca/deps/build/OrcaSlicer_dep)
     -Ordner  -Hash <hex>                   nennt nur den Ordner („Kompilieren“ setzt DEP_BUILD_DIR)
     -Ablegen -Hash <hex> -Quelle <Ordner>  hebt frisch gebaute auf
 

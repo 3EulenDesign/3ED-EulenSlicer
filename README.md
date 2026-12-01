@@ -349,13 +349,13 @@ vergleichen mit `python skripte/filamente.py --vergleichen alt.json neu.json`.
 Voraussetzungen wie bei OrcaSlicer (Visual Studio 2022 mit C++, CMake, Strawberry Perl, Git).
 
 ```powershell
-git clone --depth 1 --branch v2.4.2 https://github.com/OrcaSlicer/OrcaSlicer.git orca
+git clone --depth 1 --branch v2.5.3 https://github.com/OrcaSlicer/OrcaSlicer.git orca
 $env:PORTAL_API = "https://example.org/wp-json/eulen/v1/"
 $env:UPDATE_PUBKEY = "…"          # aus dem Portal
 python skripte\anwenden.py --orca orca --build 9999
 cd orca
-.\build_release_vs.bat deps
-.\build_release_vs.bat slicer
+.\build_win.bat -d       # bis OrcaSlicer 2.4: .\build_release_vs.bat deps
+.\build_win.bat -s -i    # bis OrcaSlicer 2.4: .\build_release_vs.bat slicer
 cd ..
 dotnet tool install --global wix --version 5.0.2
 wix extension add -g WixToolset.UI.wixext/5.0.2
