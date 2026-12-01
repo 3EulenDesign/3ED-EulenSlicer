@@ -1,0 +1,69 @@
+# DMG eines macOS-Builds an das passende GitHub-Release hängen.
+#
+# Holt das Artefakt „EulenSlicer-<Version>-macOS-arm64“ (von „EulenSlicer für macOS“) und lädt die
+# DMG daraus als Asset ans Release v<Version>. Die MSI bleibt dabei das erste Asset – hpgsc sync
+# liest weiter nur die MSI des neuesten Releases. Ein vorhandenes Asset wird nicht überschrieben.
+#
+# Auslöser:
+#  - Push auf den Zweig „macos“, wenn sich diese Datei ändert (nimmt das neueste Release),
+#  - von Hand: Actions → „DMG ans Release hängen“ → Run workflow (erst, wenn die Datei auf main liegt).
+name: DMG ans Release hängen
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release-Tag, z. B. v2.5.31 (leer = neuestes Release)"
+        type: string
+        default: ""
+  push:
+    branches: [macos]
+    paths:
+      - ".github/workflows/dmg-release.yml"
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  anhaengen:
+    name: DMG anhängen
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      EINGABE: ${{ inputs.tag }}
+    steps:
+      - name: Release und Artefakt suchen
+        run: |
+          set -euo pipefail
+          tag="${EINGABE:-$(gh release view -R "$GITHUB_REPOSITORY" --json tagName -q .tagName)}"
+          version="${tag#v}"
+          name="EulenSlicer-$version-macOS-arm64"
+          lauf=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$name&per_page=10" \
+            --jq '[.artifacts[] | select(.expired | not)][0].workflow_run.id // empty')
+          if [ -z "$lauf" ]; then
+            echo "::error::Kein (gültiges) Artefakt $name – erst „EulenSlicer für macOS“ mit Build ${version##*.} laufen lassen."
+            exit 1
+          fi
+          if gh release view "$tag" -R "$GITHUB_REPOSITORY" --json assets -q '.assets[].name' | grep -qx "$name.dmg"; then
+            echo "::notice::$name.dmg hängt schon an $tag."
+            echo "FERTIG=1" >> "$GITHUB_ENV"
+          fi
+          echo "Release $tag, Artefakt $name aus Lauf $lauf"
+          { echo "TAG=$tag"; echo "NAME=$name"; echo "LAUF=$lauf"; } >> "$GITHUB_ENV"
+
+      - name: DMG holen
+        if: env.FERTIG != '1'
+        run: |
+          set -euo pipefail
+          gh run download "$LAUF" -R "$GITHUB_REPOSITORY" -n "$NAME" -D dmg
+          test -f "dmg/$NAME.dmg"
+          ls -l dmg
+
+      - name: Ans Release hängen
+        if: env.FERTIG != '1'
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG" "dmg/$NAME.dmg" -R "$GITHUB_REPOSITORY"
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets -q '.assets[] | "\(.name)  \(.size)"'
