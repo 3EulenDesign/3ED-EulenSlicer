@@ -1,0 +1,436 @@
+# EulenSlicer für macOS (Apple Silicon) bauen – als DMG unter „Artifacts“ und am GitHub-Release.
+#
+# Läuft bei GitHub auf macos-15 (für öffentliche Repos kostenlos), nie auf dem eigenen
+# Runner (macOS läuft nicht auf Proxmox). Gebaut wird der Stand von main (oder „ref“) mit der
+# OrcaSlicer-Version aus orca.version und der Build-Nummer des neuesten GitHub-Releases –
+# also dieselbe Version wie die MSI, z. B. 2.5.31.
+#
+# Auslöser:
+#  - automatisch, sobald „EulenSlicer bauen“ ein GitHub-Release angelegt hat: gebaut wird genau
+#    dessen Commit, die DMG kommt danach als zweites Asset an dasselbe Release (die MSI bleibt
+#    das erste – hpgsc sync nimmt ohnehin nur *.msi). Läufe ohne Release (Pull Requests,
+#    „Nur bauen“, Fehler) lösen keinen macOS-Build aus.
+#  - von Hand: Actions → „EulenSlicer für macOS“ → Run workflow; mit „release“ kommt die DMG
+#    auch ans Release v<Version>, sonst nur unter „Artifacts“.
+#
+# Anders als unter Windows:
+#  - keine Updates aus dem Portal (dort liegen MSI-Dateien): EULEN_UPDATE_URL bleibt leer.
+#    Startseite, „An 3 Eulen senden“ und Profile aus dem Portal funktionieren wie unter Windows.
+#  - nur ad hoc signiert, nicht notarisiert: beim ersten Start Systemeinstellungen →
+#    Datenschutz & Sicherheit → „Trotzdem öffnen“ (steht auch in LIESMICH.txt im DMG).
+#  - nichts ins Portal – die DMG liegt am GitHub-Release und 14 Tage unter „Artifacts“.
+#
+# Dauer: Der erste Lauf baut die Abhängigkeiten von OrcaSlicer und hebt sie im Zwischenspeicher
+# auf (eigener Job, bei GitHub sind je Job höchstens 6 Stunden erlaubt). Danach baut nur noch
+# der Slicer. Einstellungen wie bei OrcaSlicer selbst (build_all.yml: macos-15, drei Kerne, -t 10.15).
+# macos-14 hat GitHub am 2. November 2026 abgeschaltet.
+name: EulenSlicer für macOS
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Zweig, Tag oder Commit des EulenSlicers (leer = main)"
+        type: string
+        default: ""
+      build:
+        description: "Build-Nummer (leer = wie das neueste GitHub-Release)"
+        type: string
+        default: ""
+      release:
+        description: "DMG auch ans GitHub-Release v<Version> hängen (das Release muss es schon geben)"
+        type: boolean
+        default: false
+  workflow_run:
+    workflows: ["EulenSlicer bauen"]
+    types: [completed]
+
+# Nach einem Release nichts abbrechen (sonst fehlt dort die DMG), sonst wie bisher. Läufe nach
+# Pull Requests landen über head_branch in einer eigenen Gruppe und stören den Build für main nicht.
+concurrency:
+  group: eulenslicer-macos-${{ github.event.workflow_run.head_branch || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_run' }}
+
+permissions:
+  contents: read
+
+env:
+  EULEN_REF: ${{ inputs.ref || github.event.workflow_run.head_sha || 'main' }}
+  ARCH: arm64
+  MACOS_ZIEL: "10.15"
+  # Wie OrcaSlicer auf macos-15 (dort build_release_macos.sh -j 3; v2.4.2 kennt -j noch nicht).
+  CMAKE_BUILD_PARALLEL_LEVEL: "3"
+
+jobs:
+  # Nach „EulenSlicer bauen“ nur weiter, wenn dort der Job „GitHub-Release“ geklappt hat.
+  ausloeser:
+    name: Auslöser prüfen
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event != 'pull_request')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      bauen: ${{ steps.pruefen.outputs.bauen }}
+    steps:
+      - name: Hat „EulenSlicer bauen“ ein Release angelegt?
+        id: pruefen
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LAUF: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" != "workflow_run" ]; then
+            echo "bauen=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$LAUF/jobs" \
+            --jq '[.jobs[] | select(.name == "GitHub-Release" and .conclusion == "success")] | length')
+          if [ "$n" = "1" ]; then
+            echo "bauen=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::„EulenSlicer bauen“ (Lauf $LAUF) hat kein GitHub-Release angelegt – kein macOS-Build."
+            echo "bauen=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  abhaengigkeiten:
+    name: Abhängigkeiten (macOS arm64)
+    needs: ausloeser
+    if: needs.ausloeser.outputs.bauen == 'true'
+    runs-on: macos-15
+    timeout-minutes: 355
+    outputs:
+      key: ${{ steps.schluessel.outputs.key }}
+    steps:
+      - name: EulenSlicer-Repo holen
+        uses: actions/checkout@v6
+        with:
+          path: eulen
+          ref: ${{ env.EULEN_REF }}
+
+      - name: Version von OrcaSlicer
+        id: orca
+        run: echo "tag=$(tr -d '[:space:]' < eulen/orca.version)" >> "$GITHUB_OUTPUT"
+
+      - name: OrcaSlicer holen
+        uses: actions/checkout@v6
+        with:
+          repository: OrcaSlicer/OrcaSlicer
+          ref: ${{ steps.orca.outputs.tag }}
+          path: orca
+          lfs: false
+          fetch-depth: 1
+
+      # Vor dem Bauen: danach lägen in orca/deps/ auch die Zwischenstände.
+      - name: Schlüssel für den Zwischenspeicher
+        id: schluessel
+        run: echo "key=eulen-macos-${ARCH}-deps-${{ hashFiles('orca/deps/**') }}" >> "$GITHUB_OUTPUT"
+
+      - name: Schon im Zwischenspeicher?
+        id: cache
+        uses: actions/cache/restore@v5
+        with:
+          path: orca/deps/build/arm64
+          key: ${{ steps.schluessel.outputs.key }}
+          lookup-only: true
+
+      - name: Werkzeuge
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: brew install automake texinfo libtool
+
+      - name: CMake und Ninja
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: lukka/get-cmake@latest
+        with:
+          cmakeVersion: "~4.3.0"
+
+      # Wie OrcaSlicer: alle anderen Xcode-Versionen weg. Behalten wird das aktive Xcode
+      # (aufgelöst, falls Xcode.app nur ein Link ist).
+      - name: Platz schaffen
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          df -h /
+          aktiv=$(cd "$(xcode-select -p)/../.." && pwd -P)
+          echo "Aktives Xcode: $aktiv"
+          sudo find /Applications -maxdepth 1 -type d -name "Xcode_*.app" ! -path "$aktiv" -exec rm -rf {} +
+          sudo rm -rf ~/Library/Developer/CoreSimulator/Caches/*
+          df -h /
+
+      - name: Abhängigkeiten bauen
+        if: steps.cache.outputs.cache-hit != 'true'
+        working-directory: orca
+        run: |
+          ./build_release_macos.sh -dx -a "$ARCH" -t "$MACOS_ZIEL"
+          # Nur OrcaSlicer_dep aufheben (wie OrcaSlicer), der Rest sind Zwischenstände.
+          (cd "deps/build/$ARCH" && find . -mindepth 1 -maxdepth 1 ! -name OrcaSlicer_dep -exec rm -rf {} +)
+
+      - name: In den Zwischenspeicher
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: orca/deps/build/arm64
+          key: ${{ steps.schluessel.outputs.key }}
+
+  bauen:
+    name: EulenSlicer (macOS arm64)
+    needs: abhaengigkeiten
+    runs-on: macos-15
+    timeout-minutes: 355
+    outputs:
+      version: ${{ steps.anpassen.outputs.msi_version }}
+    steps:
+      - name: EulenSlicer-Repo holen
+        uses: actions/checkout@v6
+        with:
+          path: eulen
+          ref: ${{ env.EULEN_REF }}
+
+      - name: Version von OrcaSlicer
+        id: orca
+        run: echo "tag=$(tr -d '[:space:]' < eulen/orca.version)" >> "$GITHUB_OUTPUT"
+
+      - name: OrcaSlicer holen
+        uses: actions/checkout@v6
+        with:
+          repository: OrcaSlicer/OrcaSlicer
+          ref: ${{ steps.orca.outputs.tag }}
+          path: orca
+          lfs: false
+          fetch-depth: 1
+
+      - name: Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build-Nummer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EINGABE: ${{ inputs.build }}
+        run: |
+          if [ -n "$EINGABE" ]; then
+            build="$EINGABE"
+          else
+            tag=$(gh release view -R "$GITHUB_REPOSITORY" --json tagName -q .tagName)
+            build="${tag##*.}"
+            echo "Neuestes Release: $tag"
+          fi
+          if ! [[ "$build" =~ ^[0-9]+$ ]]; then echo "::error::Build-Nummer ist keine Zahl: '$build'"; exit 1; fi
+          echo "EULEN_BUILD=$build" >> "$GITHUB_ENV"
+          echo "Build $build"
+
+      - name: Anpassungen des EulenSlicers anwenden
+        id: anpassen
+        env:
+          PORTAL_API: ${{ vars.PORTAL_API }}
+        run: |
+          # Pillow färbt die PNG-Bilder der Seiten von Türkis zu Blau um.
+          python -m pip install --disable-pip-version-check --quiet pillow
+          python eulen/skripte/anwenden.py --orca orca
+
+      # Die Updates im Portal sind MSI-Dateien – auf dem Mac nicht danach suchen.
+      - name: Updates aus dem Portal ausschalten
+        run: |
+          konfig=orca/src/slic3r/GUI/EulenKonfig.hpp
+          sed -i '' 's|^#define EULEN_UPDATE_URL .*|#define EULEN_UPDATE_URL ""|' "$konfig"
+          grep -q '^#define EULEN_UPDATE_URL ""$' "$konfig"
+          cat "$konfig"
+
+      - name: Abhängigkeiten aus dem Zwischenspeicher
+        uses: actions/cache/restore@v5
+        with:
+          path: orca/deps/build/arm64
+          key: ${{ needs.abhaengigkeiten.outputs.key }}
+          fail-on-cache-miss: true
+
+      - name: CMake und Ninja
+        uses: lukka/get-cmake@latest
+        with:
+          cmakeVersion: "~4.3.0"
+
+      - name: Werkzeuge
+        run: brew install libtool
+
+      - name: Platz schaffen
+        run: |
+          df -h /
+          aktiv=$(cd "$(xcode-select -p)/../.." && pwd -P)
+          echo "Aktives Xcode: $aktiv"
+          sudo find /Applications -maxdepth 1 -type d -name "Xcode_*.app" ! -path "$aktiv" -exec rm -rf {} +
+          sudo rm -rf ~/Library/Developer/CoreSimulator/Caches/*
+          df -h /
+
+      # Dieselben Einstellungen wie build_release_macos.sh -s -x; der Build danach übernimmt das
+      # Verzeichnis. So zeigen sich Fehler in quellen/ nach Minuten statt nach Stunden.
+      - name: Zuerst nur die Dateien des EulenSlicers übersetzen
+        working-directory: orca
+        run: |
+          mkdir -p "build/$ARCH"
+          cd "build/$ARCH"
+          cmake ../.. -G "Ninja Multi-Config" -DORCA_TOOLS=ON -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES="$ARCH" -DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOS_ZIEL" \
+            -DCMAKE_IGNORE_PREFIX_PATH="/opt/local:/usr/local:/opt/homebrew" \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+          ziele=$(ninja -f build-Release.ninja -t targets all | cut -d: -f1 | grep -E '/Eulen[A-Za-z]*\.cpp\.o$' | sort -u || true)
+          if [ -z "$ziele" ]; then
+            echo "::warning::Keine Ziele für quellen/*.cpp gefunden – Vorab-Prüfung übersprungen."
+            exit 0
+          fi
+          echo "Übersetze:"
+          echo "$ziele"
+          # shellcheck disable=SC2086
+          ninja -f build-Release.ninja -j 2 -k 0 $ziele
+
+      - name: EulenSlicer bauen
+        working-directory: orca
+        run: ./build_release_macos.sh -s -x -a "$ARCH" -t "$MACOS_ZIEL"
+
+      - name: Programmsymbol (Eule) erzeugen
+        continue-on-error: true
+        run: |
+          brew install librsvg
+          rsvg-convert -w 1024 -h 1024 -a eulen/bilder/OrcaSlicer.svg -o eule_1024.png
+          mkdir -p Eule.iconset
+          for s in 16 32 128 256 512; do
+            sips -z "$s" "$s" eule_1024.png --out "Eule.iconset/icon_${s}x${s}.png" > /dev/null
+            d=$((s * 2))
+            sips -z "$d" "$d" eule_1024.png --out "Eule.iconset/icon_${s}x${s}@2x.png" > /dev/null
+          done
+          iconutil -c icns Eule.iconset -o Eule.icns
+          ls -l Eule.icns
+
+      - name: App fertig machen und DMG packen
+        env:
+          VERSION: ${{ steps.anpassen.outputs.msi_version }}
+        run: |
+          set -euo pipefail
+          ordner="orca/build/$ARCH/OrcaSlicer"
+          test -d "$ordner/OrcaSlicer.app"
+          rm -rf EulenSlicer.app
+          ditto "$ordner/OrcaSlicer.app" EulenSlicer.app
+          app="$PWD/EulenSlicer.app"
+
+          # Name, Kennung (getrennt von einem installierten OrcaSlicer), Version, Link-Schema.
+          python - "$app/Contents/Info.plist" "$VERSION" "$EULEN_BUILD" <<'PY'
+          import plistlib, sys
+          pfad, version, build = sys.argv[1:4]
+          with open(pfad, "rb") as f:
+              d = plistlib.load(f)
+          d["CFBundleName"] = "EulenSlicer"
+          d["CFBundleDisplayName"] = "EulenSlicer"
+          d["CFBundleIdentifier"] = "de.3eulendesign.EulenSlicer"
+          d["CFBundleShortVersionString"] = version
+          d["CFBundleVersion"] = build
+          d["CFBundleGetInfoString"] = "EulenSlicer " + version
+          for typ in d.get("CFBundleURLTypes", []):
+              typ["CFBundleURLName"] = "EulenSlicer"
+              typ["CFBundleURLSchemes"] = [s.replace("orcaslicer", "eulenslicer") for s in typ.get("CFBundleURLSchemes", [])]
+          with open(pfad, "wb") as f:
+              plistlib.dump(d, f)
+          PY
+
+          if [ -f Eule.icns ]; then
+            symbol=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIconFile" "$app/Contents/Info.plist" 2>/dev/null || true)
+            if [ -n "$symbol" ]; then
+              case "$symbol" in *.icns) ;; *) symbol="$symbol.icns" ;; esac
+              cp Eule.icns "$app/Contents/Resources/$symbol"
+            fi
+            if [ -f "$app/Contents/Resources/images/OrcaSlicer.icns" ]; then
+              cp Eule.icns "$app/Contents/Resources/images/OrcaSlicer.icns"
+            fi
+          else
+            echo "::warning::Kein Eulen-Symbol erzeugt – die App behält das Symbol von OrcaSlicer."
+          fi
+
+          # Nach dem Ändern der Info.plist neu signieren (ad hoc). Ohne Signatur startet
+          # auf Apple Silicon gar nichts.
+          xattr -cr "$app"
+          codesign --force --deep --sign - "$app"
+          codesign --verify --deep --strict --verbose=2 "$app" || echo "::warning::codesign --verify meldet etwas (siehe oben) – DMG wird trotzdem gepackt."
+
+          rm -rf dmg
+          mkdir dmg
+          ditto "$app" dmg/EulenSlicer.app
+          ln -s /Applications dmg/Programme
+          cat > dmg/LIESMICH.txt <<'TEXT'
+          EulenSlicer für macOS (Apple Silicon: M1 und neuer)
+
+          1. EulenSlicer auf „Programme“ ziehen.
+          2. Beim ersten Start meldet macOS, dass die App nicht überprüft werden kann.
+             Dann: Systemeinstellungen → Datenschutz & Sicherheit → ganz unten „Trotzdem öffnen“.
+             Oder im Terminal:
+             xattr -dr com.apple.quarantine /Applications/EulenSlicer.app
+
+          Updates sucht die Mac-Version nicht selbst – eine neue Version einfach wieder auf
+          „Programme“ ziehen und ersetzen. Einstellungen und Profile bleiben erhalten.
+          TEXT
+
+          dmg_name="EulenSlicer-$VERSION-macOS-arm64.dmg"
+          for versuch in 1 2 3; do
+            if hdiutil create -volname "EulenSlicer $VERSION" -srcfolder dmg -ov -format UDZO "$dmg_name"; then
+              break
+            fi
+            echo "hdiutil fehlgeschlagen (Versuch $versuch), neuer Versuch in 15 s …"
+            sleep 15
+          done
+          test -f "$dmg_name"
+          ls -l "$dmg_name"
+          echo "DMG=$dmg_name" >> "$GITHUB_ENV"
+
+      - name: DMG aufheben (14 Tage unter „Artifacts“)
+        uses: actions/upload-artifact@v7
+        with:
+          name: EulenSlicer-${{ steps.anpassen.outputs.msi_version }}-macOS-arm64
+          path: ${{ env.DMG }}
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Zusammenfassung
+        env:
+          VERSION: ${{ steps.anpassen.outputs.msi_version }}
+        run: |
+          {
+            echo "### EulenSlicer $VERSION für macOS (Apple Silicon)"
+            echo
+            echo "Die DMG liegt unten unter **Artifacts** (14 Tage)."
+            echo "Nicht notarisiert: beim ersten Start Systemeinstellungen → Datenschutz & Sicherheit → „Trotzdem öffnen“."
+            echo "Updates aus dem Portal sind in der Mac-Version ausgeschaltet."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  release:
+    name: DMG ans GitHub-Release
+    needs: bauen
+    if: github.event_name == 'workflow_run' || inputs.release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: DMG aus diesem Lauf holen
+        uses: actions/download-artifact@v8
+        with:
+          name: EulenSlicer-${{ needs.bauen.outputs.version }}-macOS-arm64
+          path: artefakt
+
+      - name: An Release v${{ needs.bauen.outputs.version }} hängen
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.bauen.outputs.version }}
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          asset="EulenSlicer-$VERSION-macOS-arm64.dmg"
+          test -f "artefakt/$asset"
+          if ! assets=$(gh release view "$tag" -R "$GITHUB_REPOSITORY" --json assets -q '.assets[].name'); then
+            echo "::error::Release $tag gibt es nicht – die DMG liegt nur unter „Artifacts“."
+            exit 1
+          fi
+          # Ein vorhandenes Asset wird nie überschrieben (wie beim Tag der MSI).
+          if grep -qxF "$asset" <<< "$assets"; then
+            echo "::notice::$asset hängt schon an $tag."
+            exit 0
+          fi
+          gh release upload "$tag" "artefakt/$asset" -R "$GITHUB_REPOSITORY"
+          echo "DMG an $tag: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$tag"
