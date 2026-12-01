@@ -1,12 +1,11 @@
-# DMG eines macOS-Builds an das passende GitHub-Release hängen.
+# DMG eines schon fertigen macOS-Builds nachträglich an das passende GitHub-Release hängen.
 #
-# Holt das Artefakt „EulenSlicer-<Version>-macOS-arm64“ (von „EulenSlicer für macOS“) und lädt die
-# DMG daraus als Asset ans Release v<Version>. Die MSI bleibt dabei das erste Asset – hpgsc sync
-# liest weiter nur die MSI des neuesten Releases. Ein vorhandenes Asset wird nicht überschrieben.
+# Normalerweise nicht nötig: „EulenSlicer für macOS“ hängt die DMG nach jedem Release selbst an.
+# Für den Fall, dass das nicht geklappt hat: holt das Artefakt „EulenSlicer-<Version>-macOS-arm64“
+# (14 Tage gültig) und lädt die DMG daraus als Asset ans Release v<Version>. Die MSI bleibt das
+# erste Asset – hpgsc sync nimmt ohnehin nur *.msi. Ein vorhandenes Asset wird nicht überschrieben.
 #
-# Auslöser:
-#  - Push auf den Zweig „macos“, wenn sich diese Datei ändert (nimmt das neueste Release),
-#  - von Hand: Actions → „DMG ans Release hängen“ → Run workflow (erst, wenn die Datei auf main liegt).
+# Auslöser: von Hand – Actions → „DMG ans Release hängen“ → Run workflow.
 name: DMG ans Release hängen
 
 on:
@@ -16,10 +15,6 @@ on:
         description: "Release-Tag, z. B. v2.5.31 (leer = neuestes Release)"
         type: string
         default: ""
-  push:
-    branches: [macos]
-    paths:
-      - ".github/workflows/dmg-release.yml"
 
 permissions:
   contents: write

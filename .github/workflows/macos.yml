@@ -1,20 +1,24 @@
-# EulenSlicer für macOS (Apple Silicon) bauen – als DMG unter „Artifacts“.
+# EulenSlicer für macOS (Apple Silicon) bauen – als DMG unter „Artifacts“ und am GitHub-Release.
 #
 # Läuft bei GitHub auf macos-15 (für öffentliche Repos kostenlos), nie auf dem eigenen
 # Runner (macOS läuft nicht auf Proxmox). Gebaut wird der Stand von main (oder „ref“) mit der
 # OrcaSlicer-Version aus orca.version und der Build-Nummer des neuesten GitHub-Releases –
-# also dieselbe Version wie die MSI, z. B. 2.4.24.
+# also dieselbe Version wie die MSI, z. B. 2.5.31.
 #
 # Auslöser:
-#  - Push auf den Zweig „macos“, wenn sich diese Datei ändert,
-#  - von Hand: Actions → „EulenSlicer für macOS“ → Run workflow (erst, wenn die Datei auf main liegt).
+#  - automatisch, sobald „EulenSlicer bauen“ ein GitHub-Release angelegt hat: gebaut wird genau
+#    dessen Commit, die DMG kommt danach als zweites Asset an dasselbe Release (die MSI bleibt
+#    das erste – hpgsc sync nimmt ohnehin nur *.msi). Läufe ohne Release (Pull Requests,
+#    „Nur bauen“, Fehler) lösen keinen macOS-Build aus.
+#  - von Hand: Actions → „EulenSlicer für macOS“ → Run workflow; mit „release“ kommt die DMG
+#    auch ans Release v<Version>, sonst nur unter „Artifacts“.
 #
 # Anders als unter Windows:
 #  - keine Updates aus dem Portal (dort liegen MSI-Dateien): EULEN_UPDATE_URL bleibt leer.
 #    Startseite, „An 3 Eulen senden“ und Profile aus dem Portal funktionieren wie unter Windows.
 #  - nur ad hoc signiert, nicht notarisiert: beim ersten Start Systemeinstellungen →
 #    Datenschutz & Sicherheit → „Trotzdem öffnen“ (steht auch in LIESMICH.txt im DMG).
-#  - nichts ins Portal, kein Release – die DMG liegt 14 Tage unter „Artifacts“.
+#  - nichts ins Portal – die DMG liegt am GitHub-Release und 14 Tage unter „Artifacts“.
 #
 # Dauer: Der erste Lauf baut die Abhängigkeiten von OrcaSlicer und hebt sie im Zwischenspeicher
 # auf (eigener Job, bei GitHub sind je Job höchstens 6 Stunden erlaubt). Danach baut nur noch
@@ -33,28 +37,68 @@ on:
         description: "Build-Nummer (leer = wie das neueste GitHub-Release)"
         type: string
         default: ""
-  push:
-    branches: [macos]
-    paths:
-      - ".github/workflows/macos.yml"
+      release:
+        description: "DMG auch ans GitHub-Release v<Version> hängen (das Release muss es schon geben)"
+        type: boolean
+        default: false
+  workflow_run:
+    workflows: ["EulenSlicer bauen"]
+    types: [completed]
 
+# Nach einem Release nichts abbrechen (sonst fehlt dort die DMG), sonst wie bisher. Läufe nach
+# Pull Requests landen über head_branch in einer eigenen Gruppe und stören den Build für main nicht.
 concurrency:
-  group: eulenslicer-macos-${{ github.ref }}
-  cancel-in-progress: true
+  group: eulenslicer-macos-${{ github.event.workflow_run.head_branch || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_run' }}
 
 permissions:
   contents: read
 
 env:
-  EULEN_REF: ${{ inputs.ref || 'main' }}
+  EULEN_REF: ${{ inputs.ref || github.event.workflow_run.head_sha || 'main' }}
   ARCH: arm64
   MACOS_ZIEL: "10.15"
   # Wie OrcaSlicer auf macos-15 (dort build_release_macos.sh -j 3; v2.4.2 kennt -j noch nicht).
   CMAKE_BUILD_PARALLEL_LEVEL: "3"
 
 jobs:
+  # Nach „EulenSlicer bauen“ nur weiter, wenn dort der Job „GitHub-Release“ geklappt hat.
+  ausloeser:
+    name: Auslöser prüfen
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event != 'pull_request')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      bauen: ${{ steps.pruefen.outputs.bauen }}
+    steps:
+      - name: Hat „EulenSlicer bauen“ ein Release angelegt?
+        id: pruefen
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LAUF: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" != "workflow_run" ]; then
+            echo "bauen=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$LAUF/jobs" \
+            --jq '[.jobs[] | select(.name == "GitHub-Release" and .conclusion == "success")] | length')
+          if [ "$n" = "1" ]; then
+            echo "bauen=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::„EulenSlicer bauen“ (Lauf $LAUF) hat kein GitHub-Release angelegt – kein macOS-Build."
+            echo "bauen=false" >> "$GITHUB_OUTPUT"
+          fi
+
   abhaengigkeiten:
     name: Abhängigkeiten (macOS arm64)
+    needs: ausloeser
+    if: needs.ausloeser.outputs.bauen == 'true'
     runs-on: macos-15
     timeout-minutes: 355
     outputs:
@@ -134,6 +178,8 @@ jobs:
     needs: abhaengigkeiten
     runs-on: macos-15
     timeout-minutes: 355
+    outputs:
+      version: ${{ steps.anpassen.outputs.msi_version }}
     steps:
       - name: EulenSlicer-Repo holen
         uses: actions/checkout@v6
@@ -352,3 +398,39 @@ jobs:
             echo "Nicht notarisiert: beim ersten Start Systemeinstellungen → Datenschutz & Sicherheit → „Trotzdem öffnen“."
             echo "Updates aus dem Portal sind in der Mac-Version ausgeschaltet."
           } >> "$GITHUB_STEP_SUMMARY"
+
+  release:
+    name: DMG ans GitHub-Release
+    needs: bauen
+    if: github.event_name == 'workflow_run' || inputs.release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: DMG aus diesem Lauf holen
+        uses: actions/download-artifact@v8
+        with:
+          name: EulenSlicer-${{ needs.bauen.outputs.version }}-macOS-arm64
+          path: artefakt
+
+      - name: An Release v${{ needs.bauen.outputs.version }} hängen
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.bauen.outputs.version }}
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          asset="EulenSlicer-$VERSION-macOS-arm64.dmg"
+          test -f "artefakt/$asset"
+          if ! assets=$(gh release view "$tag" -R "$GITHUB_REPOSITORY" --json assets -q '.assets[].name'); then
+            echo "::error::Release $tag gibt es nicht – die DMG liegt nur unter „Artifacts“."
+            exit 1
+          fi
+          # Ein vorhandenes Asset wird nie überschrieben (wie beim Tag der MSI).
+          if grep -qxF "$asset" <<< "$assets"; then
+            echo "::notice::$asset hängt schon an $tag."
+            exit 0
+          fi
+          gh release upload "$tag" "artefakt/$asset" -R "$GITHUB_REPOSITORY"
+          echo "DMG an $tag: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$tag"
