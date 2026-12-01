@@ -95,14 +95,14 @@ tests/portal_test.cpp        Test für den Kern der Portal-Verbindung (läuft in
 | `src/slic3r/Utils/OctoPrint.cpp` | Zum Portal (`…/eulen/v1/slicer`) nur mit geprüftem HTTPS-Zertifikat – OrcaSlicer prüft sonst keine Zertifikate, und der API-Schlüssel ist ein Anwendungspasswort |
 | `src/slic3r/GUI/Plater.cpp` | Fenstertitel „… – EulenSlicer“ |
 | `src/slic3r/GUI/GUI_App.cpp` | nach dem Start `eulen_beim_start()` (Profile aus dem Portal) |
-| `src/slic3r/GUI/WebViewDialog.cpp` | Reiter „Start“: Seite aus dem Portal (`eulen_start_einrichten`), von dort nur Seiten des Portals (Links im Browser), Rückfall auf die normale Startseite bei Fehlern, Befehle `eulen_*` der Seite |
+| `src/slic3r/GUI/WebViewDialog.cpp` | Reiter „Start“: Seite aus dem Portal (`eulen_start_einrichten`, ab OrcaSlicer 2.5 in `create_browser()`, damit auch ein neu aufgebauter Browser sie bekommt), von dort nur Seiten des Portals (Links im Browser), Rückfall auf die normale Startseite bei Fehlern, Befehle `eulen_*` der Seite |
 | `src/slic3r/GUI/Monitor.cpp` | Reiter „Gerät“: mit Portal die Seite „geraete“ (`eulen_geraete_seite()`) über die ganze Fläche; die Reiter von OrcaSlicer (Status, Speicher, Firmware, HMS, Druckerauswahl) bleiben unsichtbar im Panel, damit alle Stellen, die sie ansprechen, weiterlaufen |
-| `src/slic3r/GUI/MainFrame.cpp`, `MainFrame.hpp` | Menü „3 Eulen“ statt „Sync Presets“ (OrcaCloud) in der Titelleiste, „An 3 Eulen senden“ im Dateimenü und als Auswahl `eEulenSenden` des Knopfs „Drucken“ – mit Portal die Standardauswahl (`set_print_button_to_default`), aktiv erst mit fehlerfrei geslicter Platte |
-| `src/slic3r/GUI/MainFrame.cpp` (Kalibrierung) | mit Portal kein Reiter „Kalibrierung“ (beim Start und in `show_device()`); das Panel bleibt unsichtbar angelegt, weil OrcaSlicer `m_calibration` anspricht |
+| `src/slic3r/GUI/MainFrame.cpp`, `MainFrame.hpp` | Menü „3 Eulen“ statt „Sync Presets“ (OrcaCloud) in der Titelleiste, „An 3 Eulen senden“ im Dateimenü (ab OrcaSlicer 2.5 hinter „Export“, weil „Sync Presets“ dort weggefallen ist) und als Auswahl `eEulenSenden` des Knopfs „Drucken“ – mit Portal die Standardauswahl (`set_print_button_to_default`), aktiv erst mit fehlerfrei geslicter Platte |
+| `src/slic3r/GUI/MainFrame.cpp` (Kalibrierung) | mit Portal kein Reiter „Kalibrierung“ (beim Start und zweimal in `show_device()`); ab OrcaSlicer 2.5 ist der Reiter eine `LazyPage` (`m_calibration_page`) – angelegt, aber nicht im Reiter, so baut OrcaSlicer das Panel gar nicht erst |
 | `src/libslic3r/AppConfig.cpp` | Login-Spalte von OrcaCloud auf der normalen Startseite standardmäßig aus |
 | `resources/images/` | Startbild und Symbole aus `bilder/` (auch Symbol der `.exe` und der MSI) |
 | `src/libslic3r/libslic3r.h` | `SLIC3R_APP_FULL_NAME` „EulenSlicer“ statt „Orca Slicer“ – Name in Fenstertiteln und Meldungen (nur Anzeige; Datenordner und Konfiguration hängen an `SLIC3R_APP_KEY` bzw. `SetAppName`) |
-| `src/slic3r/GUI/GUI_App.cpp` (Startbild) | Version bei 70 % statt 72 %, Fortschritt bei 79 % statt 88 % der Höhe – unten steht „Powered by 3 Eulen Design®“ (im Startbild aus `bilder/`) |
+| `src/slic3r/GUI/GUI_App.cpp` (Startbild) | Version bei 70 % statt 72 %, Fortschritt bei 79 % statt 85 % der Höhe (bis OrcaSlicer 2.4: 88 %) – unten steht „Powered by 3 Eulen Design®“ (im Startbild aus `bilder/`) |
 | `src/slic3r/GUI/AboutDialog.cpp` | „Über EulenSlicer“: Kopf `OrcaSlicer_about*.svg` aus `bilder/`, „Build 12 · OrcaSlicer <Commit>“, eigene Absätze (`eulen_ueber_texte`), Zeile „Anpassungen von 3 Eulen Design“ über dem Copyright von OrcaSlicer, Links zum Portal und zu orcaslicer.com |
 | `resources/web/image/logo.png` | Eule (`bilder/OrcaSlicer_154.png`) statt Orca auf der Startseite und im Assistenten |
 | `src/slic3r/`, `src/libslic3r/Color.hpp`, `deps_src/imgui/`, `resources/images/*.svg`, `resources/web/` | **Farben** (`FARBEN`): Türkis → Blau nach Farbwert in allen Schreibweisen (`#009688`, `0x009688`, `wxColour(0, 150, 136)`, `150.f / 255.f`, `0.59f` …), dazu Hover-, Druck- und Auswahltöne; PNG-Bilder der Seiten mit Pillow. Bleibt nach einem Orca-Update Türkis übrig (neuer Ton, neue Schreibweise), meldet „Prüfen“ die Datei – dann den Ton in `FARBEN` ergänzen. Filamentfarben, Profile und Farbskalen der Vorschau bleiben unberührt |
@@ -349,13 +349,13 @@ vergleichen mit `python skripte/filamente.py --vergleichen alt.json neu.json`.
 Voraussetzungen wie bei OrcaSlicer (Visual Studio 2022 mit C++, CMake, Strawberry Perl, Git).
 
 ```powershell
-git clone --depth 1 --branch v2.4.2 https://github.com/OrcaSlicer/OrcaSlicer.git orca
+git clone --depth 1 --branch v2.5.3 https://github.com/OrcaSlicer/OrcaSlicer.git orca
 $env:PORTAL_API = "https://example.org/wp-json/eulen/v1/"
 $env:UPDATE_PUBKEY = "…"          # aus dem Portal
 python skripte\anwenden.py --orca orca --build 9999
 cd orca
-.\build_release_vs.bat deps
-.\build_release_vs.bat slicer
+.\build_win.bat -d       # bis OrcaSlicer 2.4: .\build_release_vs.bat deps
+.\build_win.bat -s -i    # bis OrcaSlicer 2.4: .\build_release_vs.bat slicer
 cd ..
 dotnet tool install --global wix --version 5.0.2
 wix extension add -g WixToolset.UI.wixext/5.0.2

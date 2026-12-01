@@ -208,7 +208,8 @@ jobs:
         run: |
           # OpenSSL braucht Strawberry Perl; auf dem eigenen Runner ist es schon installiert.
           if ('${{ runner.environment }}' -eq 'github-hosted') { choco install strawberryperl -y --no-progress }
-          .\build_release_vs.bat deps
+          # Ab OrcaSlicer 2.5 heißt das Skript build_win.bat (Schalter -d); Ziel bleibt deps/build.
+          if (Test-Path .\build_win.bat) { .\build_win.bat -d } else { .\build_release_vs.bat deps }
           if (-not (Test-Path deps/build/OrcaSlicer_dep)) { Write-Output "::error::Die Abhängigkeiten wurden nicht gebaut."; exit 1 }
 
       - name: Abhängigkeiten in den Zwischenspeicher
@@ -227,7 +228,8 @@ jobs:
         working-directory: orca
         shell: pwsh
         run: |
-          .\build_release_vs.bat slicer
+          # Ab OrcaSlicer 2.5: build_win.bat -s -i (bauen und nach build/OrcaSlicer installieren).
+          if (Test-Path .\build_win.bat) { .\build_win.bat -s -i } else { .\build_release_vs.bat slicer }
           if (-not (Test-Path build/OrcaSlicer/orca-slicer.exe)) { Write-Output "::error::orca-slicer.exe fehlt nach dem Bauen."; exit 1 }
 
       - name: Programmordner aufheben (3 Tage, für „MSI neu packen“)
