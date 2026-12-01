@@ -283,6 +283,18 @@ ein Tag wird nie überschrieben. Notizen: „Was ist neu?“, darunter die von G
 Zurückgezogen gilt nur im Portal: Das GitHub-Release ist sofort *Latest*.
 „MSI neu packen“ legt kein Release an (es behält die Build-Nummer, den Tag gibt es also schon).
 
+### macOS (Apple Silicon)
+
+*Actions → EulenSlicer für macOS* (`.github/workflows/macos.yml`) baut dieselbe Version als DMG
+`EulenSlicer-<MSI-Version>-macOS-arm64.dmg` (14 Tage unter *Artifacts*) – bei GitHub auf
+`macos-14`, für das öffentliche Repo kostenlos, nie auf dem eigenen Runner. Startet von Hand
+oder bei einem Push auf den Zweig `macos`, der diese Datei ändert. Die Build-Nummer kommt vom
+neuesten GitHub-Release. Anders als unter Windows: keine Updates aus dem Portal (dort liegen
+MSI-Dateien), nichts ins Portal, kein Release, nur ad hoc signiert – beim ersten Start
+*Systemeinstellungen → Datenschutz & Sicherheit → Trotzdem öffnen* (steht auch in `LIESMICH.txt`
+in der DMG). Der erste Lauf baut die Abhängigkeiten von OrcaSlicer und hebt sie im
+Zwischenspeicher auf; danach baut nur noch der Slicer.
+
 ## Auf den Rechnern
 
 - **Installieren:** MSI aus dem Portal (*Interner Bereich → EulenSlicer*) doppelklicken.
