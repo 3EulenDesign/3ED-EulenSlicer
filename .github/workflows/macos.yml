@@ -1,6 +1,6 @@
 # EulenSlicer für macOS (Apple Silicon) bauen – als DMG unter „Artifacts“.
 #
-# Läuft bei GitHub auf macos-14 (für öffentliche Repos kostenlos), nie auf dem eigenen
+# Läuft bei GitHub auf macos-15 (für öffentliche Repos kostenlos), nie auf dem eigenen
 # Runner (macOS läuft nicht auf Proxmox). Gebaut wird der Stand von main (oder „ref“) mit der
 # OrcaSlicer-Version aus orca.version und der Build-Nummer des neuesten GitHub-Releases –
 # also dieselbe Version wie die MSI, z. B. 2.4.24.
@@ -18,7 +18,8 @@
 #
 # Dauer: Der erste Lauf baut die Abhängigkeiten von OrcaSlicer und hebt sie im Zwischenspeicher
 # auf (eigener Job, bei GitHub sind je Job höchstens 6 Stunden erlaubt). Danach baut nur noch
-# der Slicer. Einstellungen wie bei OrcaSlicer selbst (build_all.yml: macos-14, ein Kern, -t 10.15).
+# der Slicer. Einstellungen wie bei OrcaSlicer selbst (build_all.yml: macos-15, drei Kerne, -t 10.15).
+# macos-14 hat GitHub am 2. November 2026 abgeschaltet.
 name: EulenSlicer für macOS
 
 on:
@@ -48,11 +49,13 @@ env:
   EULEN_REF: ${{ inputs.ref || 'main' }}
   ARCH: arm64
   MACOS_ZIEL: "10.15"
+  # Wie OrcaSlicer auf macos-15 (dort build_release_macos.sh -j 3; v2.4.2 kennt -j noch nicht).
+  CMAKE_BUILD_PARALLEL_LEVEL: "3"
 
 jobs:
   abhaengigkeiten:
     name: Abhängigkeiten (macOS arm64)
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 355
     outputs:
       key: ${{ steps.schluessel.outputs.key }}
@@ -115,7 +118,7 @@ jobs:
         if: steps.cache.outputs.cache-hit != 'true'
         working-directory: orca
         run: |
-          ./build_release_macos.sh -dx -1 -a "$ARCH" -t "$MACOS_ZIEL"
+          ./build_release_macos.sh -dx -a "$ARCH" -t "$MACOS_ZIEL"
           # Nur OrcaSlicer_dep aufheben (wie OrcaSlicer), der Rest sind Zwischenstände.
           (cd "deps/build/$ARCH" && find . -mindepth 1 -maxdepth 1 ! -name OrcaSlicer_dep -exec rm -rf {} +)
 
@@ -129,7 +132,7 @@ jobs:
   bauen:
     name: EulenSlicer (macOS arm64)
     needs: abhaengigkeiten
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 355
     steps:
       - name: EulenSlicer-Repo holen
@@ -236,7 +239,7 @@ jobs:
 
       - name: EulenSlicer bauen
         working-directory: orca
-        run: ./build_release_macos.sh -s -x -1 -a "$ARCH" -t "$MACOS_ZIEL"
+        run: ./build_release_macos.sh -s -x -a "$ARCH" -t "$MACOS_ZIEL"
 
       - name: Programmsymbol (Eule) erzeugen
         continue-on-error: true

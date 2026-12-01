@@ -287,7 +287,7 @@ Zurückgezogen gilt nur im Portal: Das GitHub-Release ist sofort *Latest*.
 
 *Actions → EulenSlicer für macOS* (`.github/workflows/macos.yml`) baut dieselbe Version als DMG
 `EulenSlicer-<MSI-Version>-macOS-arm64.dmg` (14 Tage unter *Artifacts*) – bei GitHub auf
-`macos-14`, für das öffentliche Repo kostenlos, nie auf dem eigenen Runner. Startet von Hand
+`macos-15`, für das öffentliche Repo kostenlos, nie auf dem eigenen Runner. Startet von Hand
 oder bei einem Push auf den Zweig `macos`, der diese Datei ändert. Die Build-Nummer kommt vom
 neuesten GitHub-Release. Anders als unter Windows: keine Updates aus dem Portal (dort liegen
 MSI-Dateien), nichts ins Portal, kein Release, nur ad hoc signiert – beim ersten Start
