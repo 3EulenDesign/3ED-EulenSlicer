@@ -115,12 +115,14 @@ ERSETZUNGEN: list[tuple[str, str, str, int]] = [
         '#include "slic3r/GUI/MainFrame.hpp"\n#include "slic3r/GUI/EulenPortal.hpp"\n',
         1,
     ),
+    # Ab OrcaSlicer 2.5 entsteht der Browser in create_browser() – im Konstruktor und beim
+    # Neuaufbau (reset_browser()); so bekommt auch ein neu aufgebauter die Seite des Portals.
     (
         "src/slic3r/GUI/WebViewDialog.cpp",
-        "    topsizer->Add(m_browser, wxSizerFlags().Expand().Proportion(1));\n",
-        "    topsizer->Add(m_browser, wxSizerFlags().Expand().Proportion(1));\n"
+        "    WebView::LoadUrl(m_browser, m_home_url);\n    m_browser->Hide();\n",
+        "    WebView::LoadUrl(m_browser, m_home_url);\n    m_browser->Hide();\n"
         "    // EulenSlicer: Startseite aus dem 3 Eulen Portal, sobald sie erreichbar ist.\n"
-        "    eulen_start_einrichten(m_browser, url);\n",
+        "    eulen_start_einrichten(m_browser, m_home_url);\n",
         1,
     ),
     (
@@ -162,7 +164,7 @@ ERSETZUNGEN: list[tuple[str, str, str, int]] = [
     (
         "src/slic3r/GUI/MainFrame.cpp",
         "    append_menu_item(\n"
-        "        m_topbar->GetTopMenu(), wxID_ANY, _L(\"Sync Presets\"), _L(\"Pull and apply the latest presets from OrcaCloud\"),\n"
+        "        top_menu, wxID_ANY, _L(\"Sync Presets\"), _L(\"Pull and apply the latest presets from OrcaCloud\"),\n"
         "        [this](wxCommandEvent&) {\n"
         "            if (!wxGetApp().is_user_login()) {\n"
         "                MessageDialog info_dlg(this, _L(\"You must be logged in to sync presets from cloud.\"),\n"
@@ -175,33 +177,25 @@ ERSETZUNGEN: list[tuple[str, str, str, int]] = [
         "                    into_u8(_L(\"Syncing presets from cloud\\u2026\")));\n"
         "            wxGetApp().restart_sync_user_preset();\n"
         "        }, \"\", nullptr,\n"
-        "        [this]() {\n"
+        "        []() {\n"
         "            return wxGetApp().is_user_login() && !wxGetApp().app_config->get_stealth_mode();\n"
         "        }, this);\n",
         "    // EulenSlicer: Menü „3 Eulen“ statt „Sync Presets“ (OrcaCloud).\n"
         "    m_topbar->AddDropDownSubMenu(eulen_menue(this), wxString::FromUTF8(\"3 Eulen\"));\n",
         1,
     ),
+    # Dateimenü: Ab OrcaSlicer 2.5 steht „Sync Presets“ dort nicht mehr (nur noch unter macOS),
+    # „An 3 Eulen senden“ kommt deshalb hinter „Export“.
     (
         "src/slic3r/GUI/MainFrame.cpp",
-        "        append_menu_item(fileMenu, wxID_ANY, _L(\"Sync Presets\"), _L(\"Pull and apply the latest presets from OrcaCloud\"),\n"
-        "            [this](wxCommandEvent&) {\n"
-        "                if (!wxGetApp().is_user_login()) {\n"
-        "                    MessageDialog info_dlg(this, _L(\"You must be logged in to sync presets from cloud.\"),\n"
-        "                        _L(\"Sync Presets\"), wxOK | wxICON_INFORMATION);\n"
-        "                    info_dlg.ShowModal();\n"
-        "                    return;\n"
-        "                }\n"
-        "                wxGetApp().restart_sync_user_preset();\n"
-        "            }, \"\", nullptr,\n"
-        "            [this]() {\n"
-        "                return wxGetApp().is_user_login() && !wxGetApp().app_config->get_stealth_mode();\n"
-        "            }, this);\n",
-        "        // EulenSlicer: „An 3 Eulen senden“ statt „Sync Presets“ (OrcaCloud).\n"
+        "        append_submenu(fileMenu, export_menu, wxID_ANY, _L(\"Export\"), \"\");\n\n        fileMenu->AppendSeparator();\n",
+        "        append_submenu(fileMenu, export_menu, wxID_ANY, _L(\"Export\"), \"\");\n\n        fileMenu->AppendSeparator();\n"
+        "        // EulenSlicer: „An 3 Eulen senden“\n"
         "        append_menu_item(fileMenu, wxID_ANY, wxString::FromUTF8(\"An 3 Eulen senden\"),\n"
         "            wxString::FromUTF8(\"Projekt als Druckauftrag ins 3 Eulen Portal schicken\"),\n"
         "            [](wxCommandEvent&) { eulen_senden(); }, \"\", nullptr,\n"
-        "            []() { return eulen_senden_moeglich(); }, this);\n",
+        "            []() { return eulen_senden_moeglich(); }, this);\n"
+        "        fileMenu->AppendSeparator();\n",
         1,
     ),
     (
@@ -290,8 +284,8 @@ ERSETZUNGEN: list[tuple[str, str, str, int]] = [
     ),
     (
         "src/slic3r/Utils/Http.cpp",
-        "\tbool cancel;\n",
-        "\tbool cancel;\n\tbool follow_location = true; // EulenSlicer\n",
+        "\tstd::atomic_bool cancel;\n",
+        "\tstd::atomic_bool cancel;\n\tbool follow_location = true; // EulenSlicer\n",
         1,
     ),
     (
@@ -345,8 +339,8 @@ ERSETZUNGEN: list[tuple[str, str, str, int]] = [
     ),
     (
         "src/slic3r/GUI/AboutDialog.cpp",
-        'wxString::Format("Build %s", std::string(GIT_COMMIT_HASH))',
-        'wxString::Format(wxString::FromUTF8("Build %d · OrcaSlicer %s"), EULEN_BUILD, std::string(GIT_COMMIT_HASH))',
+        'wxString::Format(_L("Build %s"), build_commit_label)',
+        'wxString::Format(wxString::FromUTF8("Build %d · OrcaSlicer %s"), EULEN_BUILD, build_commit_label)',
         1,
     ),
     (
@@ -358,8 +352,8 @@ ERSETZUNGEN: list[tuple[str, str, str, int]] = [
     ),
     (
         "src/slic3r/GUI/AboutDialog.cpp",
-        'wxStaticText *html_text = new wxStaticText(this, wxID_ANY, "Copyright(C) ',
-        'wxStaticText *html_text = new wxStaticText(this, wxID_ANY, eulen_ueber_copyright() + "Copyright(C) ',
+        'wxStaticText *html_text = new wxStaticText(this, wxID_ANY, _L("Copyright(C) ',
+        'wxStaticText *html_text = new wxStaticText(this, wxID_ANY, eulen_ueber_copyright() + _L("Copyright(C) ',
         1,
     ),
     (
@@ -393,27 +387,35 @@ ERSETZUNGEN: list[tuple[str, str, str, int]] = [
     ),
     # Reiter „Kalibrierung“ mit Portal ausblenden: Er kalibriert über eine direkte Verbindung zum
     # Drucker („Kein Drucker“, Netzwerk-Plugin). Die Kalibriertests im Menü „Kalibrierung“ legen
-    # ein Testobjekt auf die Platte, das über „An 3 Eulen senden“ gedruckt wird. Das Panel bleibt
-    # angelegt (OrcaSlicer spricht m_calibration an), nur nicht im Reiter und unsichtbar.
+    # ein Testobjekt auf die Platte, das über „An 3 Eulen senden“ gedruckt wird. Ab OrcaSlicer 2.5
+    # ist der Reiter eine LazyPage (m_calibration_page): angelegt wie bisher, aber nicht im Reiter
+    # und unsichtbar – dann baut OrcaSlicer das Panel gar nicht erst (wie bei Druckern ohne den
+    # Reiter „Gerät“ von Bambu Lab). Drei Stellen: beim Start und zweimal in show_device().
     (
         "src/slic3r/GUI/MainFrame.cpp",
-        '    m_tabpanel->AddPage(m_calibration, _L("Calibration"), std::string("tab_calibration_active"), std::string("tab_calibration_active"), false);\n',
+        '    m_tabpanel->AddPage(TAB_ID_CALIBRATION, m_calibration_page, _L("Calibration"), "tab_calibration_active");\n',
         '    if (eulen_portal_aktiv()) // EulenSlicer: ohne Reiter „Kalibrierung“\n'
-        '        m_calibration->Hide();\n'
+        '        m_calibration_page->Hide();\n'
         '    else\n'
-        '        m_tabpanel->AddPage(m_calibration, _L("Calibration"), std::string("tab_calibration_active"), std::string("tab_calibration_active"), false);\n',
+        '        m_tabpanel->AddPage(TAB_ID_CALIBRATION, m_calibration_page, _L("Calibration"), "tab_calibration_active");\n',
         1,
     ),
     (
         "src/slic3r/GUI/MainFrame.cpp",
-        '        m_tabpanel->AddPage(m_calibration, _L("Calibration"), std::string("tab_calibration_active"),\n'
-        '                               std::string("tab_calibration_active"), false);\n',
-        '        if (!eulen_portal_aktiv()) // EulenSlicer: ohne Reiter „Kalibrierung“\n'
-        '            m_tabpanel->AddPage(m_calibration, _L("Calibration"), std::string("tab_calibration_active"),\n'
-        '                               std::string("tab_calibration_active"), false);\n',
+        "        if (!m_calibration_page->in_book()) {\n",
+        "        if (!m_calibration_page->in_book() && !eulen_portal_aktiv()) { // EulenSlicer: ohne Reiter „Kalibrierung“\n",
         1,
     ),
-    # Startbild: Version und Fortschritt etwas höher (72 → 70 %, 88 → 79 %), damit unten
+    (
+        "src/slic3r/GUI/MainFrame.cpp",
+        '        m_tabpanel->InsertPage(m_tabpanel->PositionAfter({TAB_ID_PROJECT}), TAB_ID_CALIBRATION, m_calibration_page,\n'
+        '                               _L("Calibration"), "tab_calibration_active");\n',
+        '        if (!eulen_portal_aktiv()) // EulenSlicer: ohne Reiter „Kalibrierung“\n'
+        '            m_tabpanel->InsertPage(m_tabpanel->PositionAfter({TAB_ID_PROJECT}), TAB_ID_CALIBRATION, m_calibration_page,\n'
+        '                                   _L("Calibration"), "tab_calibration_active");\n',
+        1,
+    ),
+    # Startbild: Version und Fortschritt etwas höher (72 → 70 %, 85 → 79 %), damit unten
     # „Powered by 3 Eulen Design®“ mit dem Logo Platz hat (steht in bilder/splash_logo*.svg).
     (
         "src/slic3r/GUI/GUI_App.cpp",
@@ -423,8 +425,8 @@ ERSETZUNGEN: list[tuple[str, str, str, int]] = [
     ),
     (
         "src/slic3r/GUI/GUI_App.cpp",
-        "        rc.y      = c_sz.GetHeight() * 0.88;\n",
-        "        rc.y      = c_sz.GetHeight() * 0.79; // EulenSlicer (OrcaSlicer: 0.88)\n",
+        "        rc.y      = c_sz.GetHeight() * 0.85;\n",
+        "        rc.y      = c_sz.GetHeight() * 0.79; // EulenSlicer (OrcaSlicer: 0.85)\n",
         1,
     ),
     # Neue Quelldateien bauen
