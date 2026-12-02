@@ -1,4 +1,4 @@
-# EulenSlicer für macOS (Apple Silicon) bauen – als DMG unter „Artifacts“ und am GitHub-Release.
+# EulenSlicer für macOS (Apple Silicon) bauen – als DMG ins Portal, unter „Artifacts“ und am GitHub-Release.
 #
 # Läuft bei GitHub auf macos-15 (für öffentliche Repos kostenlos), nie auf dem eigenen
 # Runner (macOS läuft nicht auf Proxmox). Gebaut wird der Stand von main (oder „ref“) mit der
@@ -7,18 +7,27 @@
 #
 # Auslöser:
 #  - automatisch, sobald „EulenSlicer bauen“ ein GitHub-Release angelegt hat: gebaut wird genau
-#    dessen Commit, die DMG kommt danach als zweites Asset an dasselbe Release (die MSI bleibt
-#    das erste – hpgsc sync nimmt ohnehin nur *.msi). Läufe ohne Release (Pull Requests,
+#    dessen Commit, die DMG kommt danach ins Portal und als zweites Asset an dasselbe Release (die
+#    MSI bleibt das erste – hpgsc sync nimmt ohnehin nur *.msi). Läufe ohne Release (Pull Requests,
 #    „Nur bauen“, Fehler) lösen keinen macOS-Build aus.
 #  - von Hand: Actions → „EulenSlicer für macOS“ → Run workflow; mit „release“ kommt die DMG
-#    auch ans Release v<Version>, sonst nur unter „Artifacts“.
+#    auch ans Release v<Version>, „portal“ sagt, ob und wie sie ins Portal geht.
+#
+# Portal (Modul „slicer“ ab 1.9.0, sonst bricht der Upload ab und es kommt nichts ins Portal):
+# Die DMG geht mit derselben Build-Nummer wie die MSI hoch, signiert mit demselben Schlüssel
+# (Secrets PORTAL_ZUGANG, SIGNATUR_SCHLUESSEL, Variablen PORTAL_API, UPDATE_PUBKEY – wie bei
+# „EulenSlicer bauen“). Freigegeben wird sie wie die MSI mit demselben Build: Ist die MSI im
+# Portal freigegeben, auch die DMG; sonst bleibt sie zurückgezogen (unter „Versionen“
+# freigeben). Ihr „Was ist neu?“ gilt auch für die DMG. Ohne PORTAL_API: nichts ins Portal.
 #
 # Anders als unter Windows:
-#  - keine Updates aus dem Portal (dort liegen MSI-Dateien): EULEN_UPDATE_URL bleibt leer.
-#    Startseite, „An 3 Eulen senden“ und Profile aus dem Portal funktionieren wie unter Windows.
+#  - Updates aus dem Portal: Der EulenSlicer fragt mit „plattform=macos&arch=arm64“ und lädt
+#    die DMG. Darf das Konto die App ersetzen (Ordner „Programme“ beschreibbar, z. B. mit
+#    Administratorrechten), tauscht er sie selbst aus und startet neu; sonst öffnet er die DMG
+#    zum Ziehen auf „Programme“.
 #  - nur ad hoc signiert, nicht notarisiert: beim ersten Start Systemeinstellungen →
-#    Datenschutz & Sicherheit → „Trotzdem öffnen“ (steht auch in LIESMICH.txt im DMG).
-#  - nichts ins Portal – die DMG liegt am GitHub-Release und 14 Tage unter „Artifacts“.
+#    Datenschutz & Sicherheit → „Trotzdem öffnen“ (steht auch in LIESMICH.txt im DMG). Updates
+#    aus dem Portal brauchen das nicht noch einmal (sie kommen ohne Quarantäne-Kennzeichen).
 #
 # Dauer: Der erste Lauf baut die Abhängigkeiten von OrcaSlicer und hebt sie im Zwischenspeicher
 # auf (eigener Job, bei GitHub sind je Job höchstens 6 Stunden erlaubt). Danach baut nur noch
@@ -41,6 +50,11 @@ on:
         description: "DMG auch ans GitHub-Release v<Version> hängen (das Release muss es schon geben)"
         type: boolean
         default: false
+      portal:
+        description: "Ins Portal: wie die MSI mit demselben Build freigeben, gleich freigeben, zurückgezogen lassen oder gar nicht"
+        type: choice
+        options: ["wie Windows", "freigeben", "zurückgezogen", "nicht"]
+        default: "wie Windows"
   workflow_run:
     workflows: ["EulenSlicer bauen"]
     types: [completed]
@@ -180,6 +194,8 @@ jobs:
     timeout-minutes: 355
     outputs:
       version: ${{ steps.anpassen.outputs.msi_version }}
+      orca: ${{ steps.anpassen.outputs.orca_version }}
+      build: ${{ steps.anpassen.outputs.build }}
     steps:
       - name: EulenSlicer-Repo holen
         uses: actions/checkout@v6
@@ -225,18 +241,11 @@ jobs:
         id: anpassen
         env:
           PORTAL_API: ${{ vars.PORTAL_API }}
+          UPDATE_PUBKEY: ${{ vars.UPDATE_PUBKEY }}
         run: |
           # Pillow färbt die PNG-Bilder der Seiten von Türkis zu Blau um.
           python -m pip install --disable-pip-version-check --quiet pillow
           python eulen/skripte/anwenden.py --orca orca
-
-      # Die Updates im Portal sind MSI-Dateien – auf dem Mac nicht danach suchen.
-      - name: Updates aus dem Portal ausschalten
-        run: |
-          konfig=orca/src/slic3r/GUI/EulenKonfig.hpp
-          sed -i '' 's|^#define EULEN_UPDATE_URL .*|#define EULEN_UPDATE_URL ""|' "$konfig"
-          grep -q '^#define EULEN_UPDATE_URL ""$' "$konfig"
-          cat "$konfig"
 
       - name: Abhängigkeiten aus dem Zwischenspeicher
         uses: actions/cache/restore@v5
@@ -363,7 +372,8 @@ jobs:
              Oder im Terminal:
              xattr -dr com.apple.quarantine /Applications/EulenSlicer.app
 
-          Updates sucht die Mac-Version nicht selbst – eine neue Version einfach wieder auf
+          Neue Versionen holt sich der EulenSlicer beim Start selbst aus dem Portal. Darf dein
+          Konto „Programme“ nicht ändern, öffnet er die neue Version – dann wieder auf
           „Programme“ ziehen und ersetzen. Einstellungen und Profile bleiben erhalten.
           TEXT
 
@@ -396,8 +406,52 @@ jobs:
             echo
             echo "Die DMG liegt unten unter **Artifacts** (14 Tage)."
             echo "Nicht notarisiert: beim ersten Start Systemeinstellungen → Datenschutz & Sicherheit → „Trotzdem öffnen“."
-            echo "Updates aus dem Portal sind in der Mac-Version ausgeschaltet."
+            echo "Updates holt sich die Mac-Version aus dem Portal (Job „DMG ins Portal“, Modul „EulenSlicer“ ab 1.9.0)."
           } >> "$GITHUB_STEP_SUMMARY"
+
+  portal:
+    name: DMG ins Portal
+    needs: bauen
+    if: vars.PORTAL_API != '' && (github.event_name == 'workflow_run' || inputs.portal != 'nicht')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: EulenSlicer-Repo holen (Skript zum Hochladen)
+        uses: actions/checkout@v6
+        with:
+          path: eulen
+          ref: ${{ env.EULEN_REF }}
+
+      - name: DMG aus diesem Lauf holen
+        uses: actions/download-artifact@v8
+        with:
+          name: EulenSlicer-${{ needs.bauen.outputs.version }}-macOS-arm64
+          path: artefakt
+
+      - name: Ins Portal hochladen
+        env:
+          PORTAL_API: ${{ vars.PORTAL_API }}
+          UPDATE_PUBKEY: ${{ vars.UPDATE_PUBKEY }}
+          PORTAL_ZUGANG: ${{ secrets.PORTAL_ZUGANG }}
+          SIGNATUR_SCHLUESSEL: ${{ secrets.SIGNATUR_SCHLUESSEL }}
+          WIE: ${{ github.event_name == 'workflow_run' && 'wie Windows' || inputs.portal }}
+          VERSION: ${{ needs.bauen.outputs.version }}
+          ORCA: ${{ needs.bauen.outputs.orca }}
+          BUILD: ${{ needs.bauen.outputs.build }}
+        run: |
+          set -euo pipefail
+          if [ -z "$PORTAL_ZUGANG" ] || [ -z "$SIGNATUR_SCHLUESSEL" ]; then
+            echo "::error::Es fehlen die Secrets PORTAL_ZUGANG oder SIGNATUR_SCHLUESSEL (Werte im Portal unter 3 Eulen → EulenSlicer → GitHub)."
+            exit 1
+          fi
+          python3 -m pip install --disable-pip-version-check --quiet cryptography
+          argumente=(eulen/skripte/hochladen.py --datei "artefakt/EulenSlicer-$VERSION-macOS-arm64.dmg"
+                     --plattform macos --arch arm64 --version "$ORCA" --build "$BUILD" --orca "$ORCA")
+          case "$WIE" in
+            "wie Windows") argumente+=(--wie-windows) ;;
+            "zurückgezogen") argumente+=(--nicht-freigeben) ;;
+          esac
+          python3 "${argumente[@]}"
 
   release:
     name: DMG ans GitHub-Release

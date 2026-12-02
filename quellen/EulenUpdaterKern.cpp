@@ -46,13 +46,58 @@ std::int64_t zahl(const nlohmann::json& j, const char* feld)
     return 0;
 }
 
+// Nur [a-z0-9_] für die Werte in der Adresse.
+std::string wert_sauber(const std::string& s)
+{
+    std::string out;
+    for (char c : klein(s))
+        if (std::isalnum(static_cast<unsigned char>(c)) || c == '_')
+            out.push_back(c);
+    return out.substr(0, 12);
+}
+
 } // namespace
 
-std::string update_adresse(const std::string& basis, int eigener_build)
+const char* eigene_plattform()
+{
+#if defined(__APPLE__)
+    return "macos";
+#else
+    return "windows";
+#endif
+}
+
+const char* eigene_arch()
+{
+#if defined(__APPLE__)
+#if defined(__aarch64__) || defined(__arm64__)
+    return "arm64";
+#else
+    return "x86_64";
+#endif
+#else
+    return "x64";
+#endif
+}
+
+const char* eigener_typ()
+{
+#if defined(__APPLE__)
+    return "dmg";
+#else
+    return "msi";
+#endif
+}
+
+std::string update_adresse(const std::string& basis, int eigener_build, const std::string& plattform, const std::string& arch)
 {
     std::string url = basis;
     url += url.find('?') == std::string::npos ? '?' : '&';
     url += "build=" + std::to_string(std::max(0, eigener_build));
+    if (!wert_sauber(plattform).empty())
+        url += "&plattform=" + wert_sauber(plattform);
+    if (!wert_sauber(arch).empty())
+        url += "&arch=" + wert_sauber(arch);
     return url;
 }
 
@@ -67,7 +112,7 @@ bool adresse_erlaubt(const std::string& url)
     return false;
 }
 
-UpdateInfo update_lesen(const std::string& json_text, int eigener_build)
+UpdateInfo update_lesen(const std::string& json_text, int eigener_build, const std::string& typ)
 {
     UpdateInfo info;
     nlohmann::json j;
@@ -91,26 +136,50 @@ UpdateInfo update_lesen(const std::string& json_text, int eigener_build)
     info.orca    = text(j, "orca");
     info.name    = text(j, "name");
     info.notizen = text(j, "body");
-    auto msi     = j.find("msi");
-    if (msi == j.end() || !msi->is_object()) {
-        info.fehler = "In der Antwort fehlt die MSI.";
+
+    // Ab Portal-Modul slicer 1.9.0 steht die Datei unter „datei“ (mit „typ“), vorher nur
+    // die MSI unter „msi“. Eine MSI nimmt nur, wer eine MSI installieren kann.
+    const std::string erwartet = typ.empty() ? std::string("msi") : klein(typ);
+    const nlohmann::json* datei = nullptr;
+    std::string dtyp;
+    auto neu = j.find("datei");
+    if (neu != j.end() && neu->is_object()) {
+        datei = &*neu;
+        dtyp  = klein(text(*neu, "typ"));
+        if (dtyp.empty())
+            dtyp = "msi";
+    } else if (erwartet == "msi") {
+        auto msi = j.find("msi");
+        if (msi != j.end() && msi->is_object()) {
+            datei = &*msi;
+            dtyp  = "msi";
+        }
+    }
+    if (datei == nullptr) {
+        info.fehler = erwartet == "msi" ? "In der Antwort fehlt die MSI." :
+                                          "Das Portal bietet für dieses System noch keine Version an (Modul „EulenSlicer“ ab 1.9.0 nötig).";
         return info;
     }
-    info.msi_url  = text(*msi, "url");
-    info.msi_name = text(*msi, "name");
-    info.groesse  = zahl(*msi, "groesse");
-    info.sha256   = klein(text(*msi, "sha256"));
-    info.signatur = text(*msi, "signatur");
-    if (!adresse_erlaubt(info.msi_url)) {
-        info.fehler = "Die Adresse der MSI ist nicht https.";
+    if (dtyp != erwartet) {
+        info.fehler = "Das Portal bietet für dieses System keine passende Datei an (" + dtyp + " statt " + erwartet + ").";
+        return info;
+    }
+    info.typ        = dtyp;
+    info.datei_url  = text(*datei, "url");
+    info.datei_name = text(*datei, "name");
+    info.groesse    = zahl(*datei, "groesse");
+    info.sha256     = klein(text(*datei, "sha256"));
+    info.signatur   = text(*datei, "signatur");
+    if (!adresse_erlaubt(info.datei_url)) {
+        info.fehler = "Die Adresse der Datei ist nicht https.";
         return info;
     }
     if (info.groesse < 1024 || info.groesse > MSI_MAX) {
-        info.fehler = "Die Größe der MSI ist ungültig.";
+        info.fehler = "Die Größe der Datei ist ungültig.";
         return info;
     }
     if (!ist_hex64(info.sha256)) {
-        info.fehler = "Die Prüfsumme der MSI fehlt.";
+        info.fehler = "Die Prüfsumme der Datei fehlt.";
         return info;
     }
     std::string sig;
@@ -204,7 +273,7 @@ bool signatur_gueltig(const std::string& sha256_hex_text, const std::string& sig
                             reinterpret_cast<const unsigned char*>(sha256_hex_text.data()), sha256_hex_text.size()) == 1;
 }
 
-std::string dateiname_sauber(const std::string& name, int build)
+std::string dateiname_sauber(const std::string& name, int build, const std::string& endung)
 {
     std::string out;
     for (char c : name)
@@ -214,8 +283,9 @@ std::string dateiname_sauber(const std::string& name, int build)
         out.erase(out.begin());
     if (out.size() > 100)
         out.erase(0, out.size() - 100);
-    if (out.size() < 5 || klein(out.substr(out.size() - 4)) != ".msi")
-        out = "EulenSlicer-b" + std::to_string(build) + ".msi";
+    const std::string ende = endung.empty() ? std::string(".msi") : klein(endung);
+    if (out.size() <= ende.size() || klein(out.substr(out.size() - ende.size())) != ende)
+        out = "EulenSlicer-b" + std::to_string(build) + ende;
     return out;
 }
 
@@ -296,6 +366,78 @@ std::string powershell_kodiert(const std::wstring& skript)
         }
     }
     return base64_kodieren(bytes);
+}
+
+std::string app_buendel(const std::string& programm)
+{
+    const std::string marke = ".app/Contents/MacOS/";
+    const size_t      pos   = programm.rfind(marke);
+    if (pos == std::string::npos || pos == 0 || programm.find('/', pos + marke.size()) != std::string::npos)
+        return std::string();
+    return programm.substr(0, pos + 4);
+}
+
+namespace {
+
+// Für sh in einfachen Anführungszeichen: ' wird zu '\''.
+std::string sh_text(const std::string& s)
+{
+    std::string out = "'";
+    for (char c : s) {
+        if (c == '\'')
+            out += "'\\''";
+        else
+            out.push_back(c);
+    }
+    out += "'";
+    return out;
+}
+
+} // namespace
+
+std::string mac_skript(unsigned long pid, const std::string& dmg, const std::string& app, const std::string& log)
+{
+    std::string s;
+    s += "#!/bin/sh\n";
+    s += "# EulenSlicer-Update (macOS), erzeugt vom EulenSlicer.\n";
+    s += "PID=" + std::to_string(pid) + "\n";
+    s += "DMG=" + sh_text(dmg) + "\n";
+    s += "APP=" + sh_text(app) + "\n";
+    s += "LOG=" + sh_text(log) + "\n";
+    s += "exec >>\"$LOG\" 2>&1\n";
+    s += "echo \"$(date) Update: warte auf den EulenSlicer ($PID)\"\n";
+    s += "i=0\n";
+    s += "while kill -0 \"$PID\" 2>/dev/null && [ \"$i\" -lt 120 ]; do sleep 1; i=$((i + 1)); done\n";
+    s += "sleep 1\n";
+    s += "rm -rf \"$APP.neu\" \"$APP.alt\"\n";
+    s += "MNT=$(mktemp -d \"${TMPDIR:-/tmp}/eulenslicer-dmg.XXXXXX\") || { open \"$APP\"; exit 1; }\n";
+    s += "if hdiutil attach -nobrowse -readonly -noautoopen -mountpoint \"$MNT\" \"$DMG\"; then\n";
+    s += "  NEU=\"$MNT/EulenSlicer.app\"\n";
+    s += "  if [ ! -d \"$NEU\" ]; then for k in \"$MNT\"/*.app; do [ -d \"$k\" ] && NEU=\"$k\" && break; done; fi\n";
+    s += "  if [ -d \"$NEU\" ] && ditto \"$NEU\" \"$APP.neu\"; then\n";
+    s += "    if mv \"$APP\" \"$APP.alt\"; then\n";
+    s += "      if mv \"$APP.neu\" \"$APP\"; then\n";
+    s += "        rm -rf \"$APP.alt\"\n";
+    s += "        xattr -dr com.apple.quarantine \"$APP\" 2>/dev/null\n";
+    s += "        echo \"Installiert.\"\n";
+    s += "      else\n";
+    s += "        mv \"$APP.alt\" \"$APP\"\n";
+    s += "        echo \"Tauschen ging nicht, die alte Version bleibt.\"\n";
+    s += "      fi\n";
+    s += "    else\n";
+    s += "      echo \"Die alte Version ließ sich nicht verschieben, sie bleibt.\"\n";
+    s += "    fi\n";
+    s += "  else\n";
+    s += "    echo \"Kein EulenSlicer.app in der DMG, oder das Kopieren ging nicht.\"\n";
+    s += "  fi\n";
+    s += "  rm -rf \"$APP.neu\"\n";
+    s += "  hdiutil detach \"$MNT\" -quiet || hdiutil detach \"$MNT\" -force -quiet\n";
+    s += "else\n";
+    s += "  echo \"Die DMG ließ sich nicht einhängen.\"\n";
+    s += "fi\n";
+    s += "rmdir \"$MNT\" 2>/dev/null\n";
+    s += "open \"$APP\"\n";
+    return s;
 }
 
 std::string datei_pruefen(const std::string& daten, const UpdateInfo& info, const std::string& pubkey_b64)

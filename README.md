@@ -1,7 +1,7 @@
 # EulenSlicer
 
 Der EulenSlicer ist [OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer) mit ein paar
-Anpassungen für 3 Eulen Design – gebaut für Windows als MSI:
+Anpassungen für 3 Eulen Design – gebaut für Windows als MSI und für macOS (Apple Silicon) als DMG:
 
 - **Eulen statt Orca:** Startbild mit den drei Eulen aus dem Website-Theme und unten
   „Powered by 3 Eulen Design®“ mit dem Logo, App-Symbol mit
@@ -38,7 +38,8 @@ Anpassungen für 3 Eulen Design – gebaut für Windows als MSI:
   Modul „EulenSlicer“ in [3ED-App](https://github.com/3EulenDesign/3ED-App)) geht weiter –
   auch mit einem normalen OrcaSlicer.
 - **Updates aus dem Portal:** Beim Start fragt der EulenSlicer das Portal nach einer neueren
-  Version, lädt die MSI, prüft ihre Signatur und installiert sie.
+  Version für sein System, lädt die MSI (Windows) bzw. DMG (macOS), prüft ihre Signatur und
+  installiert sie.
 - **Eigener Datenordner** (`%APPDATA%\EulenSlicer`) und eigenes Link-Schema
   (`eulenslicer://open?file=…` für „In EulenSlicer öffnen“ im Portal) – ein normaler
   OrcaSlicer kann daneben installiert bleiben.
@@ -51,8 +52,8 @@ Quelltext von OrcaSlicer kommt beim Bauen frisch von GitHub (Version in `orca.ve
 ```
 orca.version                 Tag von OrcaSlicer, auf dem gebaut wird (z. B. v2.4.2)
 quellen/                     neue Dateien, landen in src/slic3r/GUI/ von OrcaSlicer
-  EulenUpdater.cpp/.hpp      Update-Kanal: fragen, laden, prüfen, installieren (wxWidgets)
-  EulenUpdaterKern.cpp/.hpp  Kern ohne Oberfläche: Antwort lesen, SHA-256, Ed25519, Installer-Skript
+  EulenUpdater.cpp/.hpp      Update-Kanal: fragen, laden, prüfen, installieren (wxWidgets; Windows msiexec, macOS App tauschen)
+  EulenUpdaterKern.cpp/.hpp  Kern ohne Oberfläche: System, Antwort lesen, SHA-256, Ed25519, Installer-Skripte (PowerShell, sh)
   EulenPortal.cpp/.hpp       Portal: Startseite, Fenster, Brücke zu den Seiten (eulen_*), Konto in der
                              Windows-Anmeldeinformationsverwaltung, Senden (3MF speichern, in Stücken
                              ablegen), Profile abgleichen, Menü „3 Eulen“
@@ -67,7 +68,7 @@ skripte/
   anwenden.py                kopiert quellen/ und bilder/, schreibt EulenKonfig.hpp, ändert die Stellen in OrcaSlicer
   logo_vektor.py             wandelt das Logo (bilder/marke/3-eulen-design.jpg) in SVG-Pfade um (OpenCV; nur bei Änderungen)
   bilder.py                  erzeugt bilder/ (Eulen aus dem Theme, Schriftzug Poppins Bold als Pfad; nur bei Änderungen)
-  hochladen.py               signiert die MSI und lädt sie in Stücken ins Portal
+  hochladen.py               signiert die MSI bzw. DMG und lädt sie in Stücken ins Portal (DMG: --plattform macos --wie-windows)
   msi.ps1                    baut die MSI aus dem Programmordner (WiX 5, absolute Pfade, Größenprüfung)
   msi-pruefen.ps1            prüft die fertige MSI: Version mit drei Stellen, UpgradeCode, pro Maschine, Major Upgrade
   abhaengigkeiten.ps1        hebt die Abhängigkeiten von OrcaSlicer auf dem eigenen Runner auf und holt sie wieder
@@ -84,6 +85,9 @@ tests/portal_test.cpp        Test für den Kern der Portal-Verbindung (läuft in
   pruefen.yml                „Prüfen“: Kern-Test, Skripte, passen die Stellen zu OrcaSlicer?
   upstream.yml               „OrcaSlicer-Update“: wöchentlich; bei neuer OrcaSlicer-Version Pull Request,
                              Prüfen, automatisch zusammenführen und bauen (zurückgezogen)
+  macos.yml                  „EulenSlicer für macOS“: nach jedem Release DMG bauen, ins Portal (wie die MSI
+                             freigegeben) und ans GitHub-Release
+  dmg-release.yml            „DMG ans Release hängen“: von Hand, falls das Anhängen nicht geklappt hat
 ```
 
 ### Was an OrcaSlicer geändert wird (`skripte/anwenden.py`)
@@ -293,10 +297,26 @@ Release (die MSI bleibt das erste Asset; das HPG-Softwarecenter nimmt nur `*.msi
 Release lösen nichts aus. Von Hand: *Actions → EulenSlicer für macOS → Run workflow* (mit
 „release“ auch ans Release, sonst nur 14 Tage unter *Artifacts*). Hat das Anhängen einmal nicht
 geklappt: *Actions → DMG ans Release hängen*. Die Build-Nummer kommt vom neuesten GitHub-Release.
-Anders als unter Windows: keine Updates aus dem Portal (dort liegen MSI-Dateien), nichts ins
-Portal, nur ad hoc signiert – beim ersten Start
+
+**Ins Portal (ab Portal-Modul `slicer` 1.9.0):** Job „DMG ins Portal“ lädt die DMG mit
+`hochladen.py --plattform macos --arch arm64` und derselben Build-Nummer wie die MSI hoch,
+signiert mit demselben Schlüssel (dieselben Secrets und Variablen wie „EulenSlicer bauen“).
+Nach einem Release (und von Hand mit „portal“ = „wie Windows“) entscheidet die MSI mit demselben
+Build: ist sie im Portal freigegeben, wird es auch die DMG, sonst bleibt sie zurückgezogen –
+dann unter *Versionen* freigeben. Ihr „Was ist neu?“ gilt auch für die DMG. Ein älteres Portal
+kennt keine Versionen für macOS: dann bricht der Upload ab (nichts geht an Windows-Rechner).
+
+**Updates auf dem Mac:** Der EulenSlicer fragt mit `&plattform=macos&arch=arm64`, nimmt nur
+eine DMG (`datei.typ` = `dmg`), prüft Größe, SHA-256 und Signatur wie unter Windows. Darf das
+Konto die App ersetzen (Ordner und App beschreibbar, z. B. `/Applications` mit
+Administratorrechten), schließt er sich, ein sh-Skript (`mac_skript()` im Kern) wartet auf das
+Ende, hängt die DMG ein, kopiert `EulenSlicer.app` daneben, tauscht (geht es schief, bleibt die
+alte App), hängt aus und startet neu; Protokoll in `$TMPDIR/EulenSlicer-Update/installation.log`.
+Sonst öffnet er die geprüfte DMG zum Ziehen auf „Programme“. Nur ad hoc signiert – beim
+ersten Start von Hand
 *Systemeinstellungen → Datenschutz & Sicherheit → Trotzdem öffnen* (steht auch in `LIESMICH.txt`
-in der DMG). Der erste Lauf baut die Abhängigkeiten von OrcaSlicer und hebt sie im
+in der DMG); Updates aus dem Portal brauchen das nicht noch einmal, sie kommen ohne
+Quarantäne-Kennzeichen. Der erste Lauf baut die Abhängigkeiten von OrcaSlicer und hebt sie im
 Zwischenspeicher auf; danach baut nur noch der Slicer.
 
 ## Auf den Rechnern
@@ -320,7 +340,8 @@ Zwischenspeicher auf; danach baut nur noch der Slicer.
   „Platte drucken“ über den Pfeil daneben), dazu im Menü „3 Eulen“ und auf der Startseite. Ist die Platte geslicet, geht die Druckdatei mit; sonst das Modell.
 - **Drucker:** Die Drucker von Bambu Lab aus dem Portal richtet der EulenSlicer nach dem
   Anmelden selbst ein (Hinweis unten rechts); „Drucker hinzufügen“ braucht es dafür nicht.
-- **Updates:** Beim Start fragt der EulenSlicer `…/eulen/v1/slicer/update?build=<eigener>`.
+- **Updates:** Beim Start fragt der EulenSlicer `…/eulen/v1/slicer/update?build=<eigener>`
+  (ab diesem Stand mit `&plattform=windows&arch=x64`; ein älteres Portal übergeht das).
   Ist im Portal ein neuerer Build freigegeben, bietet er ihn an. „Ja“ lädt die MSI über einen
   Link, der 30 Minuten gilt, prüft Größe, SHA-256 und die Ed25519-Signatur mit dem
   eingebauten Schlüssel, schließt sich (ein ungespeichertes Projekt fragt er vorher ab) und

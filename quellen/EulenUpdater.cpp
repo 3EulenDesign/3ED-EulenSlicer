@@ -14,6 +14,10 @@
 #include <wx/stdpaths.h>
 #include <wx/utils.h>
 
+#ifdef __APPLE__
+#include <unistd.h>
+#endif
+
 #include "GUI_App.hpp"
 #include "MainFrame.hpp"
 #include "MsgDialog.hpp"
@@ -45,8 +49,22 @@ void melden(const wxString& text, long stil = wxOK | wxICON_INFORMATION)
 
 std::string build_text(int build) { return std::to_string(build); }
 
-// Installation anstoßen: PowerShell wartet, bis wir beendet sind, ruft msiexec auf und
-// startet den EulenSlicer danach wieder.
+#ifdef __APPLE__
+// macOS: Wo liegt unser App-Bündel, und dürfen wir es ersetzen (Ordner und Bündel
+// beschreibbar, z. B. „Programme“ für Konten mit Administratorrechten)? Sonst leer.
+std::string mac_app_ersetzbar()
+{
+    const std::string app = kern::app_buendel(std::string(wxStandardPaths::Get().GetExecutablePath().ToUTF8().data()));
+    if (app.empty())
+        return std::string();
+    const std::string ordner = boost::filesystem::path(app).parent_path().string();
+    return ::access(ordner.c_str(), W_OK) == 0 && ::access(app.c_str(), W_OK) == 0 ? app : std::string();
+}
+#endif
+
+// Installation anstoßen. Windows: PowerShell wartet, bis wir beendet sind, ruft msiexec
+// auf und startet den EulenSlicer danach wieder. macOS: ein sh-Skript wartet ebenso,
+// tauscht das App-Bündel gegen das aus der DMG und startet neu.
 bool installer_starten(const boost::filesystem::path& msi)
 {
 #ifdef _WIN32
@@ -57,6 +75,23 @@ bool installer_starten(const boost::filesystem::path& msi)
                             utf8(kern::powershell_kodiert(skript));
     const long pid = wxExecute(befehl, wxEXEC_ASYNC | wxEXEC_HIDE_CONSOLE);
     BOOST_LOG_TRIVIAL(info) << "EulenSlicer-Update: Installation gestartet, PID " << pid << ", MSI " << msi.string();
+    return pid != 0;
+#elif defined(__APPLE__)
+    const std::string app = mac_app_ersetzbar();
+    if (app.empty())
+        return false;
+    const boost::filesystem::path log    = msi.parent_path() / "installation.log";
+    const boost::filesystem::path skript = msi.parent_path() / "installieren.sh";
+    {
+        boost::filesystem::ofstream out(skript, std::ios::binary | std::ios::trunc);
+        out << kern::mac_skript(wxGetProcessId(), msi.string(), app, log.string());
+        if (!out.good())
+            return false;
+    }
+    const std::string pfad = skript.string();
+    const char*       argv[] = {"/bin/sh", pfad.c_str(), nullptr};
+    const long        pid    = wxExecute(argv, wxEXEC_ASYNC);
+    BOOST_LOG_TRIVIAL(info) << "EulenSlicer-Update: Installation gestartet, PID " << pid << ", DMG " << msi.string() << ", App " << app;
     return pid != 0;
 #else
     (void) msi;
@@ -73,8 +108,8 @@ void herunterladen_und_installieren(const kern::UpdateInfo& info)
     bool        abgebrochen = false;
     int         gezeigt     = -1;
 
-    auto http = Http::get(info.msi_url);
-    http.tls_verify(info.msi_url.rfind("https://", 0) == 0)
+    auto http = Http::get(info.datei_url);
+    http.tls_verify(info.datei_url.rfind("https://", 0) == 0)
         .timeout_connect(15)
         .timeout_max(30 * 60)
         .size_limit(static_cast<size_t>(kern::MSI_MAX) + 1024)
@@ -113,7 +148,7 @@ void herunterladen_und_installieren(const kern::UpdateInfo& info)
     boost::system::error_code ec;
     const boost::filesystem::path ordner = boost::filesystem::path(wxStandardPaths::Get().GetTempDir().ToStdWstring()) / "EulenSlicer-Update";
     boost::filesystem::create_directories(ordner, ec);
-    const boost::filesystem::path msi = ordner / kern::dateiname_sauber(info.msi_name, info.build);
+    const boost::filesystem::path msi = ordner / kern::dateiname_sauber(info.datei_name, info.build, "." + info.typ);
     {
         boost::filesystem::ofstream out(msi, std::ios::binary | std::ios::trunc);
         out.write(daten.data(), static_cast<std::streamsize>(daten.size()));
@@ -123,10 +158,23 @@ void herunterladen_und_installieren(const kern::UpdateInfo& info)
         }
     }
 
+#ifdef __APPLE__
+    // Darf der EulenSlicer sich nicht selbst ersetzen (App nicht in einem beschreibbaren
+    // Ordner), öffnet er die geprüfte DMG im Finder – dann von Hand auf „Programme“ ziehen.
+    if (mac_app_ersetzbar().empty()) {
+        wxLaunchDefaultApplication(wxString::FromUTF8(msi.string().c_str()));
+        melden(utf8(info.name + " ist geladen und geprüft. Den EulenSlicer selbst darf dieses Konto nicht ersetzen.\n\n"
+                    "Schließ den EulenSlicer und zieh „EulenSlicer“ aus dem geöffneten Fenster auf „Programme“ – die alte Version ersetzen. "
+                    "Einstellungen und Profile bleiben."));
+        return;
+    }
+    const std::string schritte = "Dann wird die App ersetzt, und der EulenSlicer startet neu.";
+#else
+    const std::string schritte = "Windows fragt nach Administratorrechten, dann wird installiert und der EulenSlicer startet neu.";
+#endif
     MessageDialog frage(fenster(),
                         utf8(info.name + " ist geladen und geprüft.\n\n"
-                             "Der EulenSlicer schließt sich jetzt (ein ungespeichertes Projekt fragt er vorher ab). "
-                             "Windows fragt nach Administratorrechten, dann wird installiert und der EulenSlicer startet neu."),
+                             "Der EulenSlicer schließt sich jetzt (ein ungespeichertes Projekt fragt er vorher ab). " + schritte),
                         utf8("EulenSlicer-Update"), wxOK | wxCANCEL | wxICON_INFORMATION);
     if (frage.ShowModal() != wxID_OK)
         return;
@@ -196,14 +244,15 @@ void eulen_update_pruefen(bool vom_nutzer)
     if (g_beschaeftigt.exchange(true))
         return;
 
-    const std::string adresse = kern::update_adresse(basis, EULEN_BUILD);
+    // Ab Portal slicer 1.9.0 mit System und Architektur (Windows: MSI, Mac: DMG).
+    const std::string adresse = kern::update_adresse(basis, EULEN_BUILD, kern::eigene_plattform(), kern::eigene_arch());
     auto http = Http::get(adresse);
     http.tls_verify(adresse.rfind("https://", 0) == 0)
         .header("Accept", "application/json")
         .timeout_connect(5)
         .timeout_max(20)
         .on_complete([vom_nutzer](std::string body, unsigned status) {
-            kern::UpdateInfo info = kern::update_lesen(body, EULEN_BUILD);
+            kern::UpdateInfo info = kern::update_lesen(body, EULEN_BUILD, kern::eigener_typ());
             std::string fehler    = status == 200 ? std::string() : "HTTP " + std::to_string(status);
             wxGetApp().CallAfter([info, vom_nutzer, fehler]() { ergebnis(info, vom_nutzer, fehler); });
         })

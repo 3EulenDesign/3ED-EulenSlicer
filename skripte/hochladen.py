@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""MSI signieren und als neue Version ins 3 Eulen Portal hochladen.
+"""MSI (Windows) oder DMG (macOS) signieren und als neue Version ins 3 Eulen Portal hochladen.
 
 Läuft in GitHub Actions nach dem Bauen, geht aber auch von Hand:
 
@@ -8,8 +8,12 @@ Läuft in GitHub Actions nach dem Bauen, geht aber auch von Hand:
     SIGNATUR_SCHLUESSEL="$(cat schluessel.pem)" \\
     python skripte/hochladen.py --msi EulenSlicer.msi --version 2.4.2 --build 17 --orca 2.4.2
 
+    # macOS (Portal-Modul „slicer“ ab 1.9.0), Freigabe und Notizen wie die MSI mit demselben Build:
+    python skripte/hochladen.py --datei EulenSlicer-2.5.31-macOS-arm64.dmg --plattform macos --arch arm64 \\
+        --version 2.4.2 --build 31 --orca 2.4.2 --wie-windows
+
 Ablauf (Modul „slicer“ im Portal):
-  1. SHA-256 der MSI, Ed25519-Signatur über den SHA-256 als Hex-Text
+  1. SHA-256 der Datei, Ed25519-Signatur über den SHA-256 als Hex-Text
   2. POST {api}slicer/releases            Version anmelden, Antwort mit teil_max
   3. POST {api}slicer/releases/{id}/teil  Stücke der Reihe nach (Wiederholung bei Abbruch)
   4. POST {api}slicer/releases/{id}/fertig  Portal prüft Größe, SHA-256 und Signatur
@@ -133,7 +137,14 @@ class PortalFehler(Exception):
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
-    ap.add_argument("--msi", required=True)
+    ap.add_argument("--datei", "--msi", dest="datei", required=True, help="die MSI (Windows) bzw. DMG (macOS)")
+    ap.add_argument("--plattform", choices=("windows", "macos"), default="windows", help="System (Portal ab slicer 1.9.0; Standard windows)")
+    ap.add_argument("--arch", default="", help="Architektur: x64 (Windows), arm64, x86_64 oder universal (macOS)")
+    ap.add_argument(
+        "--wie-windows",
+        action="store_true",
+        help="freigeben (und „Was ist neu?“ übernehmen) wie die Windows-Version mit demselben Build im Portal",
+    )
     ap.add_argument("--version", required=True, help="z. B. 2.4.2")
     ap.add_argument("--build", required=True, type=int, help="fortlaufende Nummer")
     ap.add_argument("--orca", default="", help="Version von OrcaSlicer")
@@ -159,8 +170,11 @@ def main() -> None:
             notizen = f.read()
     notizen = notizen.strip()[:4000]
 
-    groesse = os.path.getsize(args.msi)
-    sha = sha256_datei(args.msi)
+    endung = ".msi" if args.plattform == "windows" else ".dmg"
+    if not args.datei.lower().endswith(endung):
+        fehler(f"Für {args.plattform} muss die Datei auf {endung} enden: {args.datei}")
+    groesse = os.path.getsize(args.datei)
+    sha = sha256_datei(args.datei)
     signatur = signieren(sha.encode("ascii"), pem)
     sig_b64 = base64.b64encode(signatur).decode()
     pub = os.environ.get("UPDATE_PUBKEY", "").strip()
@@ -169,9 +183,29 @@ def main() -> None:
     if args.signatur_datei:
         with open(args.signatur_datei, "w", encoding="ascii") as f:
             f.write(sig_b64 + "\n")
-    print(f"MSI: {args.msi} ({groesse} Byte), SHA-256 {sha}")
+    print(f"Datei: {args.datei} ({groesse} Byte, {args.plattform} {args.arch or 'Standard'}), SHA-256 {sha}")
 
     portal = Portal(api, zugang)
+    freigeben = not args.nicht_freigeben
+    if args.wie_windows:
+        # Die Windows-Version mit demselben Build entscheidet: freigegeben → auch freigeben,
+        # sonst zurückgezogen (zum Testen); ihr „Was ist neu?“ gilt auch hier.
+        try:
+            liste = portal.anfrage("GET", "slicer/releases")
+        except PortalFehler as e:
+            fehler(f"Versionen lesen: {e}")
+        windows = [
+            v for v in (liste if isinstance(liste, list) else [])
+            if int(v.get("build") or 0) == args.build and v.get("plattform", "windows") == "windows" and v.get("status") != "hochladen"
+        ]
+        freigeben = any(v.get("status") == "freigegeben" for v in windows)
+        if not notizen:
+            notizen = next((str(v.get("notizen") or "") for v in windows if v.get("notizen")), "")[:4000]
+        print(
+            f"Wie Windows: Build {args.build} ist dort "
+            + (", ".join(str(v.get("status")) for v in windows) if windows else "nicht hochgeladen")
+            + f" – {'freigeben' if freigeben else 'zurückgezogen lassen'}."
+        )
     try:
         r = portal.anfrage(
             "POST",
@@ -181,7 +215,9 @@ def main() -> None:
                     "version": args.version,
                     "build": args.build,
                     "orca": args.orca,
-                    "name": os.path.basename(args.msi),
+                    "name": os.path.basename(args.datei),
+                    "plattform": args.plattform,
+                    "arch": args.arch,
                     "groesse": groesse,
                     "sha256": sha,
                     "signatur": sig_b64,
@@ -192,10 +228,15 @@ def main() -> None:
     except PortalFehler as e:
         fehler(f"Version anmelden: {e}")
     rid = r["id"]
+    if r.get("plattform", "windows") != args.plattform:
+        # Ein Portal vor slicer 1.9.0 kennt nur Windows – es hielte die DMG für eine MSI. Die
+        # angemeldete Version bleibt „wird hochgeladen“ (nie ausgeliefert) und verschwindet nach
+        # einem Tag von selbst.
+        fehler(f"Das Portal kennt noch keine Versionen für {args.plattform} (Modul „EulenSlicer“ ab 1.9.0 nötig) – nichts hochgeladen.")
     teil_max = int(r.get("teil_max") or 4 * 1024 * 1024)
     print(f"Angemeldet: {rid}, Stücke zu {teil_max} Byte")
 
-    with open(args.msi, "rb") as f:
+    with open(args.datei, "rb") as f:
         nr = 0
         while True:
             stueck = f.read(teil_max)
@@ -216,7 +257,7 @@ def main() -> None:
             print(f"  {stand['bytes']} / {groesse} Byte")
 
     try:
-        fertig = portal.anfrage("POST", f"slicer/releases/{rid}/fertig", json.dumps({"freigeben": not args.nicht_freigeben}).encode())
+        fertig = portal.anfrage("POST", f"slicer/releases/{rid}/fertig", json.dumps({"freigeben": freigeben}).encode())
     except PortalFehler as e:
         fehler(f"Abschließen: {e}")
     print(f"Fertig: Version {fertig['version']} (Build {fertig['build']}) ist {fertig['status']}.")

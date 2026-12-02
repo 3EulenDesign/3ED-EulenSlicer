@@ -7,6 +7,8 @@
 #include "EulenUpdaterKern.hpp"
 
 #include <cstdio>
+#include <cstdlib>
+#include <fstream>
 #include <memory>
 #include <string>
 
@@ -64,6 +66,14 @@ int main()
     // Adresse der Abfrage
     PRUEFE(update_adresse("https://x.de/wp-json/eulen/v1/slicer/update", 5) == "https://x.de/wp-json/eulen/v1/slicer/update?build=5");
     PRUEFE(update_adresse("https://x.de/?rest_route=/eulen/v1/slicer/update", 7) == "https://x.de/?rest_route=/eulen/v1/slicer/update&build=7");
+    PRUEFE(update_adresse("https://x.de/wp-json/eulen/v1/slicer/update", 5, "macos", "arm64") ==
+           "https://x.de/wp-json/eulen/v1/slicer/update?build=5&plattform=macos&arch=arm64");
+    PRUEFE(update_adresse("https://x.de/u", 5, "Mac&OS", "x86_64?") == "https://x.de/u?build=5&plattform=macos&arch=x86_64");
+    PRUEFE(update_adresse("https://x.de/u", 5, "", "") == "https://x.de/u?build=5");
+    // Unter Linux (Test) und Windows: windows/x64/msi
+#if !defined(__APPLE__)
+    PRUEFE(std::string(eigene_plattform()) == "windows" && std::string(eigene_arch()) == "x64" && std::string(eigener_typ()) == "msi");
+#endif
     PRUEFE(adresse_erlaubt("https://x.de/a"));
     PRUEFE(adresse_erlaubt("HTTPS://X.DE/a"));
     PRUEFE(adresse_erlaubt("http://localhost:8099/a"));
@@ -112,7 +122,8 @@ int main()
     PRUEFE(info.neuer);
     PRUEFE(info.build == 17);
     PRUEFE(info.notizen == "Neu: X");
-    PRUEFE(info.msi_name == "EulenSlicer-2.4.2-b17.msi");
+    PRUEFE(info.datei_name == "EulenSlicer-2.4.2-b17.msi");
+    PRUEFE(info.typ == "msi");
     PRUEFE(update_lesen(json, 17).ok && !update_lesen(json, 17).neuer);
     PRUEFE(update_lesen(json, 99).ok && !update_lesen(json, 99).neuer);
     PRUEFE(datei_pruefen(msi, info, a.pub).empty());
@@ -134,8 +145,37 @@ int main()
     PRUEFE(!update_lesen(R"({"build":5,"msi":{"url":"https://x.de/a.msi","groesse":2000,"sha256":")" + sha + R"("}})", 3).ok);
     PRUEFE(!update_lesen(R"({"build":5,"msi":{"url":"https://x.de/a.msi","groesse":99999999999,"sha256":")" + sha + R"(","signatur":")" + sigA + R"("}})", 3).ok);
 
+    // Ab Portal slicer 1.9.0: Feld „datei“ mit „typ“ (Windows bekommt dazu weiter „msi“)
+    const std::string datei_teil = R"(,"sha256":")" + sha + R"(","signatur":")" + sigA + R"("})";
+    const std::string json_neu = R"J({"version":"2.5.31","build":31,"plattform":"windows","arch":"x64",
+        "datei":{"url":"https://x.de/l/abc/EulenSlicer-2.5.31-b31.msi","name":"EulenSlicer-2.5.31-b31.msi","typ":"msi","groesse":)J" +
+                                 std::to_string(msi.size()) + datei_teil + R"(,"msi":{"url":"https://x.de/alt.msi","name":"alt.msi","groesse":)" +
+                                 std::to_string(msi.size()) + datei_teil + "}";
+    UpdateInfo neu = update_lesen(json_neu, 30);
+    PRUEFE(neu.ok && neu.neuer && neu.typ == "msi" && neu.datei_url == "https://x.de/l/abc/EulenSlicer-2.5.31-b31.msi");
+    PRUEFE(datei_pruefen(msi, neu, a.pub).empty());
+    // Mac: DMG aus „datei“
+    const std::string json_mac = R"J({"version":"2.5.31","build":31,"plattform":"macos","arch":"arm64",
+        "datei":{"url":"https://x.de/l/abc/EulenSlicer-2.5.31-macOS-arm64.dmg","name":"EulenSlicer-2.5.31-macOS-arm64.dmg","typ":"dmg","groesse":)J" +
+                                 std::to_string(msi.size()) + datei_teil + "}";
+    UpdateInfo mac = update_lesen(json_mac, 30, "dmg");
+    PRUEFE(mac.ok && mac.neuer && mac.typ == "dmg" && mac.datei_name == "EulenSlicer-2.5.31-macOS-arm64.dmg");
+    PRUEFE(datei_pruefen(msi, mac, a.pub).empty());
+    // Mac an einem älteren Portal (nur „msi“) oder mit einer MSI in „datei“: nichts installieren
+    UpdateInfo alt_mac = update_lesen(json, 16, "dmg");
+    PRUEFE(!alt_mac.ok && alt_mac.fehler.find("1.9.0") != std::string::npos);
+    PRUEFE(!update_lesen(json_neu, 30, "dmg").ok);
+    // Windows bekommt keine DMG
+    PRUEFE(!update_lesen(json_mac, 30, "msi").ok);
+    // Mac ohne Version im Portal: in Ordnung, nichts Neues
+    UpdateInfo mac_leer = update_lesen(R"({"build":0,"neuer":false,"plattform":"macos","arch":"arm64"})", 30, "dmg");
+    PRUEFE(mac_leer.ok && !mac_leer.neuer);
+
     // Dateiname
     PRUEFE(dateiname_sauber("EulenSlicer-2.4.2-b17.msi", 17) == "EulenSlicer-2.4.2-b17.msi");
+    PRUEFE(dateiname_sauber("EulenSlicer-2.5.31-macOS-arm64.dmg", 31, ".dmg") == "EulenSlicer-2.5.31-macOS-arm64.dmg");
+    PRUEFE(dateiname_sauber("boese.msi", 31, ".dmg") == "EulenSlicer-b31.dmg");
+    PRUEFE(dateiname_sauber(".dmg", 31, ".dmg") == "EulenSlicer-b31.dmg");
     PRUEFE(dateiname_sauber("..\\..\\boese.exe", 17) == "EulenSlicer-b17.msi");
     PRUEFE(dateiname_sauber("../a b.msi", 3) == "ab.msi");
 
@@ -155,6 +195,30 @@ int main()
     PRUEFE(skript.find(L"'/passive', '/norestart'") != std::wstring::npos);
     // „ab“ als UTF-16LE: 61 00 62 00
     PRUEFE(powershell_kodiert(L"ab") == "YQBiAA==");
+
+    // macOS: App-Bündel und Installations-Skript
+    PRUEFE(app_buendel("/Applications/EulenSlicer.app/Contents/MacOS/OrcaSlicer") == "/Applications/EulenSlicer.app");
+    PRUEFE(app_buendel("/Users/kim/Programme/Eulen Slicer.app/Contents/MacOS/OrcaSlicer") == "/Users/kim/Programme/Eulen Slicer.app");
+    PRUEFE(app_buendel("/usr/local/bin/orca-slicer").empty());
+    PRUEFE(app_buendel("/A.app/Contents/MacOS/sub/x").empty());
+    const std::string sh = mac_skript(4242, "/var/folders/x/T/EulenSlicer-Update/EulenSlicer-2.5.31-macOS-arm64.dmg",
+                                      "/Users/O'Brien/Applications/EulenSlicer.app", "/tmp/update.log");
+    PRUEFE(sh.rfind("#!/bin/sh\n", 0) == 0);
+    PRUEFE(sh.find("PID=4242\n") != std::string::npos);
+    PRUEFE(sh.find("APP='/Users/O'\\''Brien/Applications/EulenSlicer.app'\n") != std::string::npos);
+    PRUEFE(sh.find("hdiutil attach -nobrowse -readonly") != std::string::npos);
+    PRUEFE(sh.find("ditto \"$NEU\" \"$APP.neu\"") != std::string::npos);
+    PRUEFE(sh.find("mv \"$APP.alt\" \"$APP\"") != std::string::npos); // zurück, wenn das Tauschen nicht geht
+    PRUEFE(sh.find("open \"$APP\"\n") != std::string::npos);
+    // Gültige Syntax für sh (wo es eins gibt)
+    if (std::system("sh -c true") == 0) {
+        {
+            std::ofstream f("kern_test_mac.sh", std::ios::binary | std::ios::trunc);
+            f << sh;
+        }
+        PRUEFE(std::system("sh -n kern_test_mac.sh") == 0);
+        std::remove("kern_test_mac.sh");
+    }
 
     if (fehler == 0)
         std::printf("Kern: alle Prüfungen bestanden.\n");
