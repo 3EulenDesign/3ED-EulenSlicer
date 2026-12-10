@@ -240,11 +240,9 @@ ERSETZUNGEN: list[tuple[str, str, str, int]] = [
     (
         "src/slic3r/GUI/MainFrame.cpp",
         "    else if (m_print_select == ePrintMultiMachine)\n    {\n        if (!current_plate->is_slice_result_ready_for_print())\n",
-        "    else if (m_print_select == eEulenSenden) // EulenSlicer: erst nach dem Slicen (wie ePrintPlate)\n"
-        "    {\n"
-        "        if (!current_plate->is_slice_result_ready_for_print())\n"
-        "            enable = false;\n"
-        "        enable = enable && !is_all_plates;\n"
+        "    else if (m_print_select == eEulenSenden) // EulenSlicer: erst nach dem Slicen – eine fehlerfrei\n"
+        "    {                                         // geslicete Platte reicht, auch in der Ansicht aller Platten\n"
+        "        enable = eulen_senden_moeglich();\n"
         "    }\n"
         "    else if (m_print_select == ePrintMultiMachine)\n    {\n        if (!current_plate->is_slice_result_ready_for_print())\n",
         1,
