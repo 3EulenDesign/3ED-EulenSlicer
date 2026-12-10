@@ -1201,6 +1201,45 @@ void eulen_fenster(const std::string& seite, int auftrag)
     f->Show();
 }
 
+// Stand der Platten fürs Senden. Gesendet werden alle fehlerfrei geslicten Platten in
+// einer Datei (wie „Alle geslicten Dateien exportieren“); das Portal bietet sie dann
+// einzeln oder „Alle … Platten nacheinander“ an.
+struct PlattenStand
+{
+    std::vector<int> geslicet; // Index (ab 0) der fehlerfrei geslicten Platten
+    std::vector<int> fehler;   // Nummer (ab 1): geslicet, aber mit Fehler (z. B. außerhalb)
+    std::vector<int> offen;    // Nummer (ab 1): mit Teilen, aber nicht (mehr) geslicet
+};
+
+static PlattenStand platten_stand(PartPlateList& platten)
+{
+    PlattenStand s;
+    for (int i = 0; i < platten.get_plate_count(); ++i) {
+        PartPlate* p = platten.get_plate(i);
+        if (p == nullptr || p->empty())
+            continue;
+        if (!p->is_slice_result_valid())
+            s.offen.push_back(i + 1);
+        else if (!p->is_slice_result_ready_for_print())
+            s.fehler.push_back(i + 1);
+        else
+            s.geslicet.push_back(i);
+    }
+    return s;
+}
+
+// „Platte 2“, „Platten 2 und 3“, „Platten 1, 2 und 4“.
+static std::string platten_text(const std::vector<int>& nummern)
+{
+    std::string out = nummern.size() == 1 ? "Platte " : "Platten ";
+    for (size_t i = 0; i < nummern.size(); ++i) {
+        if (i > 0)
+            out += i + 1 == nummern.size() ? " und " : ", ";
+        out += std::to_string(nummern[i]);
+    }
+    return out;
+}
+
 bool eulen_senden_moeglich()
 {
     if (!eulen_portal_aktiv())
@@ -1208,8 +1247,9 @@ bool eulen_senden_moeglich()
     Plater* plater = wxGetApp().plater();
     if (plater == nullptr || plater->is_background_process_slicing())
         return false;
-    PartPlate* platte = plater->get_partplate_list().get_curr_plate();
-    return platte != nullptr && platte->is_slice_result_ready_for_print();
+    // Eine fehlerfrei geslicete Platte reicht – egal, welche gerade gewählt ist, und auch in
+    // der Ansicht aller Platten nach „Alle slicen“.
+    return !platten_stand(plater->get_partplate_list()).geslicet.empty();
 }
 
 void eulen_senden()
@@ -1231,18 +1271,44 @@ void eulen_senden()
         melden("Bitte warten, bis das Slicen fertig ist.");
         return;
     }
-    // Gesendet wird nur eine fehlerfrei geslicete Platte (mit G-Code), nie das bloße Modell.
-    PartPlateList& platten = plater->get_partplate_list();
-    PartPlate*     platte  = platten.get_curr_plate();
-    if (platte == nullptr || !platte->is_slice_result_valid()) {
-        melden("Erst die Platte slicen („Aktuelle Platte slicen“), dann an 3 Eulen senden.");
+    // Gesendet werden nur fehlerfrei geslicete Platten (mit G-Code), nie das bloße Modell –
+    // alle zusammen in einer Datei, damit das Portal sie nacheinander drucken kann.
+    PartPlateList&     platten = plater->get_partplate_list();
+    const PlattenStand stand   = platten_stand(platten);
+    if (stand.geslicet.empty()) {
+        if (!stand.fehler.empty())
+            melden("Beim Slicen gab es einen Fehler (z. B. Teile außerhalb des Druckbereichs). "
+                   "Erst beheben und neu slicen, dann an 3 Eulen senden.", wxOK | wxICON_WARNING);
+        else
+            melden("Erst slicen („Aktuelle Platte slicen“, bei mehreren Platten „Alle slicen“), "
+                   "dann an 3 Eulen senden.");
         return;
     }
-    if (!platte->is_slice_result_ready_for_print()) {
-        melden("Beim Slicen gab es einen Fehler (z. B. Teile außerhalb des Druckbereichs). "
-               "Erst beheben und neu slicen, dann an 3 Eulen senden.", wxOK | wxICON_WARNING);
+    // Eine Platte mit Fehler käme beim Export aller Platten mit – dann lieber anhalten.
+    if (!stand.fehler.empty() && stand.geslicet.size() > 1) {
+        melden("Beim Slicen von " + platten_text(stand.fehler) + " gab es einen Fehler (z. B. Teile außerhalb "
+               "des Druckbereichs). Erst beheben und neu slicen (oder die Platte löschen), dann an 3 Eulen senden.",
+               wxOK | wxICON_WARNING);
         return;
     }
+    std::vector<int> fehlen = stand.offen;
+    fehlen.insert(fehlen.end(), stand.fehler.begin(), stand.fehler.end());
+    std::sort(fehlen.begin(), fehlen.end());
+    if (!fehlen.empty()) {
+        std::vector<int> dabei;
+        for (int i : stand.geslicet)
+            dabei.push_back(i + 1);
+        MessageDialog frage(wxGetApp().mainframe,
+                            utf8(platten_text(fehlen) + (fehlen.size() == 1 ? " ist" : " sind") +
+                                 " noch nicht fehlerfrei geslicet und " + (fehlen.size() == 1 ? "kommt" : "kommen") +
+                                 " nicht mit.\n\nNur " + platten_text(dabei) + " an 3 Eulen senden?\n\n"
+                                 "Für alle Platten: „Nein“, dann „Alle slicen“ und noch einmal senden."),
+                            utf8("EulenSlicer"), wxYES_NO | wxICON_QUESTION);
+        if (frage.ShowModal() != wxID_YES)
+            return;
+    }
+    // Eine Platte: genau diese (wie bisher). Mehrere: alle geslicten in einer Datei.
+    const int export_platte = stand.geslicet.size() > 1 ? PLATE_ALL_IDX : stand.geslicet.front();
     if (g_sendet.exchange(true))
         return;
     struct Frei
@@ -1264,7 +1330,7 @@ void eulen_senden()
 
     const SaveStrategy strategie = SaveStrategy::Silence | SaveStrategy::SplitModel | SaveStrategy::WithGcode;
     BOOST_LOG_TRIVIAL(info) << "EulenSlicer: sende " << datei.string();
-    if (plater->export_3mf(datei, strategie, platten.get_curr_plate_index()) < 0 || !fs::exists(datei, ec)) {
+    if (plater->export_3mf(datei, strategie, export_platte) < 0 || !fs::exists(datei, ec)) {
         melden("Das Projekt ließ sich nicht als 3MF speichern.", wxOK | wxICON_ERROR);
         return;
     }

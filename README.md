@@ -16,7 +16,8 @@ Anpassungen für 3 Eulen Design – gebaut für Windows als MSI und für macOS (
   Schlüssel, kein OrcaCloud-Konto. Ohne Konto geht es
   mit dem **Werkstatt-Code** (Name Pflicht, E-Mail freiwillig).
 - **An 3 Eulen senden:** neben „Drucken“, im Menü „3 Eulen“ und auf der Startseite. Der
-  Slicer speichert das Projekt (geslicet mit G-Code der Platte, sonst nur das Modell), legt
+  Slicer speichert das Projekt (geslicet mit G-Code – bei mehreren Platten alle fehlerfrei
+  geslicten in einer Datei, die das Portal nacheinander druckt –, sonst nur das Modell), legt
   es im Portal ab und zeigt ein Fenster für Titel, Material, Farbe aus dem Lager, Anzahl,
   Termin und Notiz. Gedruckt wird erst nach der Freigabe im Auftrag; dann startet der
   Drucker-Agent in der Werkstatt den Druck. Direkt im LAN drucken geht weiterhin.
@@ -101,7 +102,7 @@ tests/portal_test.cpp        Test für den Kern der Portal-Verbindung (läuft in
 | `src/slic3r/GUI/GUI_App.cpp` | nach dem Start `eulen_beim_start()` (Profile aus dem Portal) |
 | `src/slic3r/GUI/WebViewDialog.cpp` | Reiter „Start“: Seite aus dem Portal (`eulen_start_einrichten`, ab OrcaSlicer 2.5 in `create_browser()`, damit auch ein neu aufgebauter Browser sie bekommt), von dort nur Seiten des Portals (Links im Browser), Rückfall auf die normale Startseite bei Fehlern, Befehle `eulen_*` der Seite |
 | `src/slic3r/GUI/Monitor.cpp` | Reiter „Gerät“: mit Portal die Seite „geraete“ (`eulen_geraete_seite()`) über die ganze Fläche; die Reiter von OrcaSlicer (Status, Speicher, Firmware, HMS, Druckerauswahl) bleiben unsichtbar im Panel, damit alle Stellen, die sie ansprechen, weiterlaufen |
-| `src/slic3r/GUI/MainFrame.cpp`, `MainFrame.hpp` | Menü „3 Eulen“ statt „Sync Presets“ (OrcaCloud) in der Titelleiste, „An 3 Eulen senden“ im Dateimenü (ab OrcaSlicer 2.5 hinter „Export“, weil „Sync Presets“ dort weggefallen ist) und als Auswahl `eEulenSenden` des Knopfs „Drucken“ – mit Portal die Standardauswahl (`set_print_button_to_default`), aktiv erst mit fehlerfrei geslicter Platte |
+| `src/slic3r/GUI/MainFrame.cpp`, `MainFrame.hpp` | Menü „3 Eulen“ statt „Sync Presets“ (OrcaCloud) in der Titelleiste, „An 3 Eulen senden“ im Dateimenü (ab OrcaSlicer 2.5 hinter „Export“, weil „Sync Presets“ dort weggefallen ist) und als Auswahl `eEulenSenden` des Knopfs „Drucken“ – mit Portal die Standardauswahl (`set_print_button_to_default`), aktiv, sobald eine Platte fehlerfrei geslicet ist (auch in der Ansicht aller Platten nach „Alle slicen“) |
 | `src/slic3r/GUI/MainFrame.cpp` (Kalibrierung) | mit Portal kein Reiter „Kalibrierung“ (beim Start und zweimal in `show_device()`); ab OrcaSlicer 2.5 ist der Reiter eine `LazyPage` (`m_calibration_page`) – angelegt, aber nicht im Reiter, so baut OrcaSlicer das Panel gar nicht erst |
 | `src/libslic3r/AppConfig.cpp` | Login-Spalte von OrcaCloud auf der normalen Startseite standardmäßig aus |
 | `resources/images/` | Startbild und Symbole aus `bilder/` (auch Symbol der `.exe` und der MSI) |
@@ -131,9 +132,13 @@ Browser. Die Liste der Befehle (`eulen_info`, `eulen_konto_setzen`, `eulen_sende
 - **Konto:** Zugang (`benutzer:anwendungspasswort`, gilt im Portal nur unter `/slicer/api/`)
   bzw. Werkstatt-Code liegen in der Windows-Anmeldeinformationsverwaltung
   („EulenSlicer/Portal“, „EulenSlicer/Werkstatt“), nicht in der Konfiguration.
-- **Senden:** `Plater::export_3mf()` nach `%TEMP%\EulenSlicer-Senden\` (geslicete Platte mit
-  G-Code, sonst das ganze Projekt), dann `POST …/slicer/api/ablage`, die Stücke, `…/fertig`,
-  danach das Fenster „senden“.
+- **Senden:** `Plater::export_3mf()` nach `%TEMP%\EulenSlicer-Senden\` mit G-Code: eine
+  geslicete Platte mit ihrem Index, mehrere mit `PLATE_ALL_IDX` (wie „Alle geslicten Dateien
+  exportieren“, nur fehlerfrei geslicete Platten bekommen G-Code). Ist eine Platte mit Teilen
+  nicht (fehlerfrei) geslicet, fragt der Slicer „Nur Platte … senden?“; hat eine Platte einen
+  Fehler und sind mehrere geslicet, hält er an (sie käme sonst mit). Dann `POST
+  …/slicer/api/ablage`, die Stücke, `…/fertig`, danach das Fenster „senden“ (dort mit
+  mehreren Platten „Alle … Platten nacheinander“, ab Modul `slicer` 1.10.0).
 - **Profile:** `GET …/slicer/api/profile`, geänderte nach
   `%APPDATA%\EulenSlicer\user\<Konto>\<machine|filament|process>\`. Welche aus dem Portal
   kommen, steht mit Prüfsumme in `eulen_profile.json` daneben – nur die ändert oder löscht
@@ -338,6 +343,8 @@ Zwischenspeicher auf; danach baut nur noch der Slicer.
   Host-Typ „Octo/Klipper“) geht weiterhin.
 - **Senden:** „An 3 Eulen senden“ ist die Standardauswahl des Knopfs „Drucken“ (andere wie
   „Platte drucken“ über den Pfeil daneben), dazu im Menü „3 Eulen“ und auf der Startseite. Ist die Platte geslicet, geht die Druckdatei mit; sonst das Modell.
+  Mehrere Platten: „Alle slicen“, dann „An 3 Eulen senden“ – alle Platten gehen in einer Datei
+  ans Portal, das sie nacheinander druckt (nach jeder Platte „Nächste Platte starten“).
 - **Drucker:** Die Drucker von Bambu Lab aus dem Portal richtet der EulenSlicer nach dem
   Anmelden selbst ein (Hinweis unten rechts); „Drucker hinzufügen“ braucht es dafür nicht.
 - **Updates:** Beim Start fragt der EulenSlicer `…/eulen/v1/slicer/update?build=<eigener>`
